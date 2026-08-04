@@ -5739,11 +5739,23 @@ export default function App() {
                 {/* Duplicate Hospital Detection */}
                 {(() => {
                   const allHospitals = [...new Set(allEntriesFull.map(e => e.hospital).filter(Boolean))].sort();
-                  // Simple similarity: normalize names and find pairs with high overlap
+                  // Token-overlap similarity, ignoring boilerplate. Words like
+                  // "medical center hospital" appear in nearly every name and
+                  // made distinct facilities (e.g. two different Banner
+                  // hospitals) score as matches. Stripping them means the score
+                  // reflects the DISTINCTIVE part of the name.
+                  const STOP = new Set(["medical","center","centre","hospital",
+                    "regional","health","healthcare","system","the","of","and",
+                    "saint","st","memorial","community","university","clinic",
+                    "campus","east","west","north","south","main"]);
                   const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
                   const tokenize = (s: string) => new Set(normalize(s).split(" ").filter(w => w.length > 2));
+                  const distinctive = (s: string) => new Set([...tokenize(s)].filter(w => !STOP.has(w)));
                   const similarity = (a: string, b: string) => {
-                    const ta = tokenize(a), tb = tokenize(b);
+                    // Compare on distinctive words; fall back to full tokens if a
+                    // name is ENTIRELY boilerplate (rare, but avoids div-by-zero).
+                    let ta = distinctive(a), tb = distinctive(b);
+                    if (!ta.size || !tb.size) { ta = tokenize(a); tb = tokenize(b); }
                     const intersection = [...ta].filter(w => tb.has(w)).length;
                     const union = new Set([...ta, ...tb]).size;
                     return union > 0 ? intersection / union : 0;
@@ -5753,7 +5765,7 @@ export default function App() {
                     for (let j = i + 1; j < allHospitals.length; j++) {
                       const score = similarity(allHospitals[i], allHospitals[j]);
                       const key = [allHospitals[i], allHospitals[j]].sort().join("|");
-                      if (score >= 0.5 && !dismissedDuplicates.includes(key)) pairs.push({ a: allHospitals[i], b: allHospitals[j], score });
+                      if (score >= 0.85 && !dismissedDuplicates.includes(key)) pairs.push({ a: allHospitals[i], b: allHospitals[j], score });
                     }
                   }
                   if (pairs.length === 0) return null;
