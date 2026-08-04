@@ -1527,8 +1527,8 @@ export default function App() {
   const myRegion = myProfile?.region || "";
   const kamAccounts = myProfile?.accounts || []; // array of hospital names assigned to this KAM
   const regionReps = isVP
-    ? userProfiles.filter(p => p.role !== "vp" && p.role !== "director" && !ADMIN_EMAILS.includes(p.email) && p.email !== user?.email)
-    : userProfiles.filter(p => p.region === myRegion && p.role !== "director" && p.email !== user?.email);
+    ? userProfiles.filter(p => p.role !== "vp" && p.role !== "director" && p.role !== "clinical" && !ADMIN_EMAILS.includes(p.email) && p.email !== user?.email)
+    : userProfiles.filter(p => p.region === myRegion && p.role !== "director" && p.role !== "clinical" && p.email !== user?.email);
   const [regionEntries, setRegionEntries] = useState([]);
   const [regionLoading, setRegionLoading] = useState(false);
   const [kamEntries, setKamEntries] = useState([]);
@@ -4532,14 +4532,14 @@ export default function App() {
             <div style={{ marginBottom: 24 }}>
               <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.primary, letterSpacing: "0.12em", marginBottom: 4 }}>{(isVP || isAdmin) ? "ALL REGIONS" : "MY REGION"}</div>
               <h1 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 26, fontWeight: 400, marginBottom: 4 }}>{(isVP || isAdmin) ? "All Regions" : (myRegion || "Region")}</h1>
-              <p style={{ color: C.inkMid, fontSize: 13 }}>{(isAdmin ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director') : regionReps).length} rep{regionReps.length !== 1 ? "s" : ""} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
+              <p style={{ color: C.inkMid, fontSize: 13 }}>{(isAdmin ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical') : regionReps).length} rep{regionReps.length !== 1 ? "s" : ""} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
             </div>
 
             {regionLoading && !isAdmin ? (
               <div style={{ fontSize: 13, color: C.inkLight, padding: "40px 0", textAlign: "center" }}>Loading region data...</div>
             ) : (() => {
               const tabReps = isAdmin
-                ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.is_active !== false)
+                ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical' && p.is_active !== false)
                 : regionReps;
               const tabEntries = isAdmin ? allEntriesFull : regionEntries;
               if (tabReps.length === 0) return (
