@@ -64,6 +64,24 @@ const pct = (n, d) => {
   return Math.round((nv / dv) * 100);
 };
 
+
+const pooledRate = (entries, metricId) => {
+  let num = 0, den = 0;
+  for (const e of entries) {
+    const n = parseFloat(e[`${metricId}_num`]), d = parseFloat(e[`${metricId}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+
+const pooledOverall = (entries, metrics) => {
+  let num = 0, den = 0;
+  for (const m of metrics) for (const e of entries) {
+    const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
 const pctColor = (v) => {
   if (v === null) return BRAND.inkLight;
   if (v >= 90) return BRAND.green;
@@ -115,8 +133,7 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
   const summaryMetrics = [...METRICS, ...(hasMayo ? MAYO_METRICS : []), ...(hasKaiser ? KAISER_METRICS : [])];
 
   const avgMetrics = summaryMetrics.map(m => {
-    const vals = entries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    return { ...m, avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null };
+    return { ...m, avg: pooledRate(entries, m.id) };
   }).sort((a, b) => {
     const rank = (v) => v === null ? 3 : v >= 90 ? 0 : v >= 70 ? 1 : 2;
     return rank(a.avg) - rank(b.avg);
@@ -430,8 +447,8 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
   const NATL = { ...NATL_FALLBACK };
   if (allEntries.length > 0) {
     summaryMetrics.forEach(m => {
-      const vals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-      if (vals.length) NATL[m.id] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+      const r = pooledRate(allEntries, m.id);
+      if (r !== null) NATL[m.id] = r;
     });
   }
   const PAGE_LEFT = 14, PAGE_W = 182, CARD_H = 38, GAP = 3, SECTION_H = 6;
@@ -522,12 +539,9 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
 
   // ── KAISER SHELF ──────────────────────────────────────────────────────────
   if (hasKaiser) {
+    const kaiserEntries = entries.filter(e => isKaiser(e.hospital));
     const kaiserAvgs = KAISER_METRICS.map(m => {
-      const vals = entries
-        .filter(e => isKaiser(e.hospital))
-        .map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`]))
-        .filter(v => v !== null);
-      return { ...m, avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null };
+      return { ...m, avg: pooledRate(kaiserEntries, m.id) };
     });
 
     const shelfY = legendY + 10;
@@ -938,12 +952,10 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
         sessions: hEntries.length,
         metrics: summaryMetrics.map(m => {
           if (!hMetrics.find(x => x.id === m.id)) return null;
-          const vals = hEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-          return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+          return pooledRate(hEntries, m.id);
         }),
         overall: (() => {
-          const vals = hMetrics.flatMap(m => hEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-          return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+          return pooledOverall(hEntries, hMetrics);
         })()
       };
     });

@@ -46,6 +46,29 @@ export async function generatePptx(entries, summary = "", hospitalFilter = "", p
     return Math.round((nv / dv) * 100);
   };
 
+// Pooled compliance rate: sum numerators and denominators across sessions,
+// then divide ONCE. The old code averaged per-session percentages, which
+// weights a 4-patient session the same as a 30-patient one and drifts off the
+// true rate (8 of 16 patients with air = 50%, not the 54% averaging produced).
+const pooledRate = (entries, metricId) => {
+  let num = 0, den = 0;
+  for (const e of entries) {
+    const n = parseFloat(e[`${metricId}_num`]), d = parseFloat(e[`${metricId}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+
+// Pooled overall across several metrics: pool every metric's num/den together.
+const pooledOverall = (entries, metrics) => {
+  let num = 0, den = 0;
+  for (const m of metrics) for (const e of entries) {
+    const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+
   const pctColor = (v) => {
     if (v === null) return BRAND.inkLight;
     if (v >= 90) return BRAND.green;
@@ -54,8 +77,7 @@ export async function generatePptx(entries, summary = "", hospitalFilter = "", p
   };
 
   const avgMetrics = summaryMetrics.map(m => {
-    const vals = entries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    return { ...m, avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null };
+    return { ...m, avg: pooledRate(entries, m.id) };
   }).sort((a, b) => {
     const rank = (v) => v === null ? 3 : v >= 90 ? 0 : v >= 70 ? 1 : 2;
     return rank(a.avg) - rank(b.avg);
@@ -218,8 +240,7 @@ export async function generatePptx(entries, summary = "", hospitalFilter = "", p
     s4.addText("Performance by Hospital", { x: 0.38, y: 0.68, w: 9.3, h: 0.5, fontSize: 24, fontFace: "Georgia", color: BRAND.ink, bold: true, margin: 0 });
     const hospitalAvgs = hospitals.map(h => {
       const hEntries = entries.filter(e => e.hospital === h);
-      const overallVals = getMetrics(h).flatMap(m => hEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-      const overall = overallVals.length ? Math.round(overallVals.reduce((a, b) => a + b, 0) / overallVals.length) : null;
+      const overall = pooledOverall(hEntries, getMetrics(h));
       return { hospital: h, sessions: hEntries.length, overall };
     });
     s4.addChart(pres.charts.BAR, [{ name: "Overall Avg %", labels: hospitalAvgs.map(h => h.hospital), values: hospitalAvgs.map(h => h.overall ?? 0) }], {
@@ -369,6 +390,25 @@ export async function generatePptx(entries, summary = "", hospitalFilter = "", p
       );
     }
   }
+    const sBed = pres.addSlide();
+    sBed.background = { color: BRAND.bg };
+    addSectionLabel(sBed, "PER BED DETAIL");
+    sBed.addText("Bed-Level Compliance", { x: 0.38, y: 0.68, w: 9.3, h: 0.5, fontSize: 24, fontFace: "Georgia", color: BRAND.ink, bold: true, margin: 0 });
+    sBed.addText("Sessions recorded using Per Bed mode — individual bed data", { x: 0.38, y: 1.1, w: 9.3, h: 0.25, fontSize: 9, fontFace: "Calibri", color: BRAND.inkLight, italic: true, margin: 0 });
+
+    // Use bucketed metric list directly — don't rely on detecting from bed keys
+    const BED_BUCKETS = [
+      { label: "Turn Protocol",    ids: ["turning_criteria"],                                    single: true  },
+      { label: "Matt Compliance",  ids: ["matt_applied", "matt_proper"],                         single: false },
+      { label: "Wedge Compliance", ids: ["wedges_in_room", "wedges_applied", "wedge_offload"],   single: false },
+      { label: "Air Supply",       ids: ["air_supply"],                                          single: true  },
+      { label: "Kaiser Metrics",   ids: ["heel_boots", "turn_clock"],                            single: false },
+    ];
+
+    // Only include metrics that appear in at least one bed record
+    const orderedBedMetrics = BED_BUCKETS.flatMap(b =>
+      b.ids.filter(id => bedEntries.some(e => e.bed_data.some(bed => bed[`${id}_a`] !== undefined || bed[`${id}_na`] !== undefined)))
+    );
 
   // ── SLIDE 6: AI SUMMARY (if available) ───────────────────────────────────
   if (summary && summary.length > 10) {

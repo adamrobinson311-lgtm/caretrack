@@ -37,6 +37,24 @@ const pct = (n, d) => {
   return Math.round((nv / dv) * 100);
 };
 
+
+const pooledRate = (entries, metricId) => {
+  let num = 0, den = 0;
+  for (const e of entries) {
+    const n = parseFloat(e[`${metricId}_num`]), d = parseFloat(e[`${metricId}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+
+const pooledOverall = (entries, metrics) => {
+  let num = 0, den = 0;
+  for (const m of metrics) for (const e of entries) {
+    const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
 const today = () => new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
 
 export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
@@ -69,16 +87,14 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   summaryData.push([]);
 
   // Overall average
-  const allVals = summaryMetrics.flatMap(m => entries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-  const overallAvg = allVals.length ? Math.round(allVals.reduce((a, b) => a + b, 0) / allVals.length) : null;
+  const overallAvg = pooledOverall(entries, summaryMetrics);
   summaryData.push(["OVERALL AVERAGE COMPLIANCE", overallAvg !== null ? `${overallAvg}%` : "—"]);
   summaryData.push([]);
 
   // Per-metric summary
   summaryData.push(["METRIC", "AVERAGE", "SESSIONS WITH DATA", "NUMERATOR TOTAL", "DENOMINATOR TOTAL"]);
   summaryMetrics.forEach(m => {
-    const vals = entries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    const avg = pooledRate(entries, m.id);
     const numTotal = entries.reduce((s, e) => s + (parseFloat(e[`${m.id}_num`]) || 0), 0);
     const denTotal = entries.reduce((s, e) => s + (parseFloat(e[`${m.id}_den`]) || 0), 0);
     summaryData.push([m.label, avg !== null ? `${avg}%` : "—", vals.length, numTotal, denTotal]);
@@ -94,11 +110,10 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
     hospitals.forEach(h => {
       const hEntries = entries.filter(e => e.hospital === h);
       const hMetrics = getMetrics(h);
-      const hVals = hMetrics.flatMap(m => hEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-      const hAvg = hVals.length ? Math.round(hVals.reduce((a, b) => a + b, 0) / hVals.length) : null;
+      const hAvg = pooledOverall(hEntries, hMetrics);
       const metricAvgs = summaryMetrics.map(m => {
-        const vals = hEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-        return vals.length ? `${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%` : "—";
+        const r = pooledRate(hEntries, m.id);
+        return r !== null ? `${r}%` : "—";
       });
       summaryData.push([h, hEntries.length, hAvg !== null ? `${hAvg}%` : "—", ...metricAvgs]);
     });
@@ -131,8 +146,7 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
       const p = pct(num, den);
       return [num, den, p !== null ? `${p}%` : "—"];
     });
-    const overallVals = entryMetrics.map(m => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    const overall = overallVals.length ? Math.round(overallVals.reduce((a, b) => a + b, 0) / overallVals.length) : null;
+    const overall = pooledOverall([e], entryMetrics);
     return [
       e.date || "", e.created_at ? new Date(e.created_at).toLocaleString("en-US") : "",
       e.hospital || "", e.location || "", e.protocol_for_use || "", e.logged_by || "", e.notes || "",

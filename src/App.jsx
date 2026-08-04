@@ -107,6 +107,28 @@ const defaultForm = () => ({
 });
 
 const pct = (n, d) => { const nv = parseFloat(n), dv = parseFloat(d); if (!dv || isNaN(nv) || isNaN(dv)) return null; return Math.round((nv / dv) * 100); };
+
+// Pooled compliance rate: sum numerators and denominators across all sessions,
+// then divide once. Averaging per-session percentages (the old approach)
+// weighted a 4-patient session the same as a 30-patient one and drifted off
+// the true rate — 8 of 16 patients with air = 50%, not 54%.
+const pooledRate = (entries, metricId) => {
+  let num = 0, den = 0;
+  for (const e of entries) {
+    const n = parseFloat(e[`${metricId}_num`]), d = parseFloat(e[`${metricId}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+// Pooled overall across several metrics: pool every metric's num/den together.
+const pooledOverall = (entries, metrics) => {
+  let num = 0, den = 0;
+  for (const m of metrics) for (const e of entries) {
+    const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
 const pctColor = (v) => { if (v === null) return C.inkLight; if (v >= 90) return C.green; if (v >= 70) return C.amber; return C.red; };
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
 const isInStandaloneMode = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
@@ -2366,8 +2388,7 @@ export default function App() {
 
   // National avg is constant per metric — rendered as flat reference lines
   const nationalAvgByMetric = METRICS.reduce((acc, m) => {
-    const vals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    acc[m.label] = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    acc[m.label] = pooledRate(allEntries, m.id);
     return acc;
   }, {});
 
@@ -2387,12 +2408,10 @@ export default function App() {
   // pulling the comparison period from date-unfiltered entries (same hospital/unit/rep filters).
   const momData = (() => {
     const avg = (arr) => {
-      const vals = METRICS.flatMap(m => arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      return pooledOverall(arr, METRICS);
     };
     const metricAvg = (arr, m) => {
-      const vals = arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      return pooledRate(arr, m.id);
     };
     const buildResult = (curEntries, prevEntries, curLabel, prevLabel, isRange) => {
       const thisAvg = avg(curEntries);
@@ -2498,12 +2517,10 @@ export default function App() {
   })();
 
   const avgByMetric = METRICS.map(m => {
-    const vals = filteredDashboard.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    const nationalVals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
     return {
       ...m,
-      avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null,
-      national: nationalVals.length ? Math.round(nationalVals.reduce((a, b) => a + b, 0) / nationalVals.length) : null,
+      avg: pooledRate(filteredDashboard, m.id),
+      national: pooledRate(allEntries, m.id),
     };
   });
 
@@ -3227,8 +3244,7 @@ export default function App() {
               const delta = thisMonthSessions.length - lastMonthSessions.length;
               const monthName = now.toLocaleString("en-US", { month: "long" });
               const avgCompliance = (() => {
-                const vals = METRICS.flatMap(m => thisMonthSessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                return pooledOverall(thisMonthSessions, METRICS);
               })();
               return (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 24 }}>
@@ -3621,8 +3637,7 @@ export default function App() {
                   const last = [...mySessions].sort((a, b) => (b.created_at || b.date || "").localeCompare(a.created_at || a.date || ""))[0];
                   if (!last) return null;
                   const metrics = getMetrics(last.hospital);
-                  const vals = metrics.map(m => pct(last[`${m.id}_num`], last[`${m.id}_den`])).filter(v => v !== null);
-                  const overall = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                  const overall = pooledOverall([last], metrics);
                   const days = last.date ? Math.floor((new Date() - (() => { const [y,m,d] = last.date.split("-").map(Number); return new Date(y,m-1,d); })()) / 86400000) : null;
                   const daysLabel = days === null ? "" : days === 0 ? "today" : days === 1 ? "yesterday" : `${days}d ago`;
                   const metricRows = metrics.slice(0, 4).map(m => ({ label: m.label, val: pct(last[`${m.id}_num`], last[`${m.id}_den`]) }));
@@ -3731,8 +3746,7 @@ export default function App() {
                   const ytdEntries = filteredDashboard.filter(e => e.date >= jan1);
                   if (ytdEntries.length === 0) return null;
                   const ytdHospitals = new Set(ytdEntries.map(e => e.hospital).filter(Boolean)).size;
-                  const ytdVals = METRICS.flatMap(m => ytdEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                  const ytdAvg = ytdVals.length ? Math.round(ytdVals.reduce((a, b) => a + b, 0) / ytdVals.length) : null;
+                  const ytdAvg = pooledOverall(ytdEntries, METRICS);
                   const ytdBeds = ytdEntries.reduce((sum, e) => {
                     if (e.bed_data && e.bed_data.length > 0) return sum + e.bed_data.length;
                     return sum + (parseInt(e.matt_applied_den) || 0);
@@ -4246,14 +4260,13 @@ export default function App() {
                 hospitalMap[e.hospital].push(e);
               });
               const hospitalRankings = Object.entries(hospitalMap).map(([hospital, sessions]) => {
-                const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                const avg = pooledOverall(sessions, METRICS);
                 // Trend: compare last 3 sessions vs previous 3
                 const sorted = [...sessions].sort((a, b) => (a.created_at || a.date) > (b.created_at || b.date) ? 1 : -1);
                 const recent = sorted.slice(-3);
                 const previous = sorted.slice(-6, -3);
-                const recentAvg = recent.length ? Math.round(METRICS.flatMap(m => recent.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).reduce((a, b) => a + b, 0) / METRICS.flatMap(m => recent.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).length) : null;
-                const prevAvg = previous.length ? Math.round(METRICS.flatMap(m => previous.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).reduce((a, b) => a + b, 0) / METRICS.flatMap(m => previous.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).length) : null;
+                const recentAvg = recent.length ? pooledOverall(recent, METRICS) : null;
+                const prevAvg = previous.length ? pooledOverall(previous, METRICS) : null;
                 const trend = (recentAvg !== null && prevAvg !== null) ? recentAvg - prevAvg : null;
                 return { name: hospital, avg, sessions: sessions.length, trend };
               }).filter(h => h.avg !== null).sort((a, b) => b.avg - a.avg);
@@ -4267,8 +4280,7 @@ export default function App() {
                 locationMap[key].push(e);
               });
               const locationRankings = Object.entries(locationMap).map(([location, sessions]) => {
-                const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                const avg = pooledOverall(sessions, METRICS);
                 const sorted = [...sessions].sort((a, b) => (a.created_at || a.date) > (b.created_at || b.date) ? 1 : -1);
                 const recent = sorted.slice(-3);
                 const previous = sorted.slice(-6, -3);
@@ -4431,8 +4443,7 @@ export default function App() {
             const lastSession = sorted[0];
             const days = lastSession ? Math.floor((today - (() => { const [y,m,d] = lastSession.date.split("-").map(Number); return new Date(y,m-1,d); })()) / 86400000) : null;
             const avgCompliance = (() => {
-              const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-              return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+              return pooledOverall(sessions, METRICS);
             })();
             return { hospital, days, lastDate: lastSession?.date || null, avgCompliance, sessionCount: sessions.length };
           }).sort((a, b) => {
@@ -4639,8 +4650,7 @@ export default function App() {
                 {/* ── Regional Aggregated Metrics ── */}
                 {tabEntries.length > 0 && (() => {
                   const regionAvgByMetric = METRICS.map(m => {
-                    const vals = tabEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-                    const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                    const avg = pooledRate(tabEntries, m.id);
                     return { ...m, avg };
                   });
                   return (
@@ -4689,8 +4699,7 @@ export default function App() {
                     hospMap[e.hospital].push(e);
                   });
                   const rankings = Object.entries(hospMap).map(([hosp, sess]) => {
-                    const vals = METRICS.flatMap(m => sess.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                    const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                    const avg = pooledOverall(sess, METRICS);
                     return { name: hosp, avg, sessions: sess.length };
                   }).filter(h => h.avg !== null).sort((a, b) => b.avg - a.avg);
                   if (rankings.length === 0) return null;

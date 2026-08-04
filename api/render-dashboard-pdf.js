@@ -104,13 +104,24 @@ const buildMomData = (filtered) => {
   const thisEntries = filtered.filter(e => inMonth(e, thisMonth, thisYear));
   const lastEntries = filtered.filter(e => inMonth(e, lastMonth, lastYear));
 
+  // Pooled overall: sum num/den across every metric and session, divide once.
+  // Averaging per-session percentages weights small and large sessions equally
+  // and drifts off the true rate.
   const avg = (arr) => {
-    const vals = METRICS.flatMap(m => arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-    return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    let num = 0, den = 0;
+    for (const m of METRICS) for (const e of arr) {
+      const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+      if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+    }
+    return den > 0 ? Math.round((num / den) * 100) : null;
   };
   const metricAvg = (arr, m) => {
-    const vals = arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    let num = 0, den = 0;
+    for (const e of arr) {
+      const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+      if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+    }
+    return den > 0 ? Math.round((num / den) * 100) : null;
   };
 
   const thisAvg = avg(thisEntries);
