@@ -1446,7 +1446,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "3.8";
+  const CURRENT_VERSION = "3.9";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -6744,7 +6744,14 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "3.8", date: "July 2026", badge: "LATEST", items: [
+              { version: "3.9", date: "August 2026", badge: "LATEST", items: [
+                "Compliance percentages now pool patients across sessions instead of averaging each session's percentage — a metric where 8 of 16 patients qualified now correctly reads 50%, not a session-weighted figure like 54%; applied everywhere numbers appear: dashboard, Performers, PDF, PowerPoint, Excel and the server-rendered report [Critical]",
+                "New Assessment tab — walk a unit and catalog each product with its part number, the hospital's own item number, the protocol it's used under, the workflow actually in practice, and up to three photos; includes a History view and PDF/Excel export, and is kept entirely separate from compliance sessions so it never affects audit numbers",
+                "Duplicate-hospital detection in Admin now ignores boilerplate words (medical, center, hospital) and requires an 85% match, so distinct facilities that share those words are no longer flagged as duplicates",
+                "Clinical users are excluded from the Rep Comparison chart, where they previously appeared with no sessions of their own",
+                "PDF trend indicators render as clean stoplight dots rather than occasionally garbled characters",
+              ]},
+              { version: "3.8", date: "July 2026", badge: null, items: [
                 "Range-aware comparison restored — when a date range filter is set, the Month-over-Month card and the PDF/PowerPoint comparison page compare the selected period against the equal-length period immediately before it, instead of always showing the current calendar month; this v3.6 feature was also lost in the deploy regression and is now back",
               ]},
               { version: "3.7", date: "July 2026", badge: null, items: [
