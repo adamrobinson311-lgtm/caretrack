@@ -1,4 +1,4 @@
-// generatePdf v2.8.2
+// generatePdf v4.0
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
@@ -960,46 +960,124 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       };
     });
 
-    // Hospital summary cards
-    const hCardW = (182 / hospitals.length) - 2;
+    // ── Shared-prefix detection ─────────────────────────────────────────────
+    // When every facility begins with the same word(s) — "Kaiser ..." across a
+    // whole IDN — those words consume column width without distinguishing
+    // anything. Strip them for display and note it under the title.
+    const nameWords = hospitals.map(h => String(h).trim().split(/\s+/));
+    let prefixLen = 0;
+    while (
+      prefixLen < Math.min(...nameWords.map(w => w.length)) - 1 &&
+      nameWords.every(w => w[prefixLen].toLowerCase() === nameWords[0][prefixLen].toLowerCase())
+    ) prefixLen++;
+    const sharedPrefix = prefixLen > 0 ? nameWords[0].slice(0, prefixLen).join(" ") : "";
+    const shortHosp = (h) => {
+      if (!prefixLen) return h;
+      const w = String(h).trim().split(/\s+/);
+      return w.slice(prefixLen).join(" ") || h;
+    };
+
+    let cardsTop = 42;
+    if (sharedPrefix) {
+      doc.setTextColor(...BRAND.inkLight);
+      doc.setFontSize(7.5);
+      doc.setFont("helvetica", "normal");
+      doc.text(pdfSafe(`All facilities shown are ${sharedPrefix}; names below are abbreviated.`), 14, 41);
+      cardsTop = 46;
+    }
+
+    // ── Hospital summary cards ──────────────────────────────────────────────
+    // Cards wrap onto multiple rows rather than shrinking without limit. Twelve
+    // cards across 182mm gave 13mm each — narrower than the word "Anaheim" —
+    // which is what forced the name to overrun the card and collide with the
+    // percentage underneath it.
+    const CARD_H = 32, CARD_GAP = 2, ROW_GAP = 4, MAX_PER_ROW = 6;
+    const cardRows = Math.ceil(hospitals.length / MAX_PER_ROW);
+    const perRow = Math.ceil(hospitals.length / cardRows);
+    const hCardW = (182 - (perRow - 1) * CARD_GAP) / perRow;
+    const nameSize = hCardW >= 45 ? 8 : hCardW >= 28 ? 6.5 : 5.5;
+
     hospitalData.forEach((h, i) => {
-      const cx = 14 + i * (hCardW + 2);
+      const row = Math.floor(i / perRow);
+      const col = i % perRow;
+      const cx = 14 + col * (hCardW + CARD_GAP);
+      const cy = cardsTop + row * (CARD_H + ROW_GAP);
       const color = pctColor(h.overall);
+
       doc.setFillColor(...BRAND.white);
-      doc.roundedRect(cx, 42, hCardW, 30, 2, 2, "F");
+      doc.roundedRect(cx, cy, hCardW, CARD_H, 2, 2, "F");
       doc.setFillColor(...color);
-      doc.rect(cx, 42, hCardW, 2, "F");
+      doc.rect(cx, cy, hCardW, 2, "F");
+
+      // Name — clamped to three lines so it can never spill past the card.
       doc.setTextColor(...BRAND.inkLight);
-      doc.setFontSize(7);
+      doc.setFontSize(nameSize);
       doc.setFont("helvetica", "normal");
-      const hLines = doc.splitTextToSize(h.hospital, hCardW - 4);
-      doc.text(hLines, cx + hCardW / 2, cx + 52, { align: "center" });
-      doc.text(hLines, cx + hCardW / 2, 52, { align: "center" });
+      let hLines = doc.splitTextToSize(pdfSafe(shortHosp(h.hospital)), hCardW - 4);
+      if (hLines.length > 3) hLines = [...hLines.slice(0, 2), `${String(hLines[2]).trim()}..`];
+      doc.text(hLines, cx + hCardW / 2, cy + 7, { align: "center" });
+
       doc.setTextColor(...color);
-      doc.setFontSize(18);
+      doc.setFontSize(15);
       doc.setFont("helvetica", "bold");
-      doc.text(h.overall !== null ? `${h.overall}%` : "—", cx + hCardW / 2, 62, { align: "center" });
-      doc.setFontSize(7);
+      doc.text(h.overall !== null ? `${h.overall}%` : "-", cx + hCardW / 2, cy + 22, { align: "center" });
+
+      doc.setFontSize(6.5);
       doc.setFont("helvetica", "normal");
       doc.setTextColor(...BRAND.inkLight);
-      doc.text(`${h.sessions} session${h.sessions !== 1 ? "s" : ""}`, cx + hCardW / 2, 69, { align: "center" });
+      doc.text(`${h.sessions} session${h.sessions !== 1 ? "s" : ""}`, cx + hCardW / 2, cy + 28, { align: "center" });
     });
 
-    // Detailed comparison table
-    const compRows = summaryMetrics.map(m => [
-      m.label,
-      ...hospitalData.map(h => h.metrics[summaryMetrics.indexOf(m)] !== null ? `${h.metrics[summaryMetrics.indexOf(m)]}%` : "—")
-    ]);
+    const cardsBottom = cardsTop + cardRows * CARD_H + (cardRows - 1) * ROW_GAP;
 
-    autoTable(doc, {
-      startY: 80,
-      head: [["Metric", ...hospitalData.map(h => h.hospital)]],
-      body: compRows,
-      styles: { fontSize: 8, cellPadding: 2.5 },
-      headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold" },
-      alternateRowStyles: { fillColor: [240, 237, 234] },
-      margin: { left: 14, right: 14 },
-      theme: "plain",
+    // ── Detailed comparison table ───────────────────────────────────────────
+    // Column headers wrapped mid-word ("Kaise r Anahei m") because a single
+    // word was wider than its column. Cap the hospitals per table so each
+    // column keeps a workable width, and spill the remainder onto a new page.
+    const MAX_COLS = 12;
+    const METRIC_COL_W = 24;
+    const chunks = [];
+    for (let i = 0; i < hospitalData.length; i += MAX_COLS) chunks.push(hospitalData.slice(i, i + MAX_COLS));
+
+    let tableY = cardsBottom + 8;
+    chunks.forEach((chunk, ci) => {
+      if (ci > 0) {
+        doc.addPage();
+        totalPages++;
+        addHeader(doc, pageNum, totalPages, preparedBy, brandHeader);
+        pageNum++;
+        doc.setFillColor(...BRAND.bg);
+        doc.rect(0, 14, 210, 283, "F");
+        doc.setTextColor(...brandHeader);
+        doc.setFontSize(7);
+        doc.setFont("helvetica", "bold");
+        doc.text("HOSPITAL COMPARISON", 14, 24);
+        doc.setTextColor(...BRAND.ink);
+        doc.setFontSize(20);
+        doc.text("Performance by Hospital (cont.)", 14, 35);
+        tableY = 44;
+      }
+
+      const colW = (182 - METRIC_COL_W) / chunk.length;
+      const colStyles = { 0: { cellWidth: METRIC_COL_W, halign: "left", fontStyle: "bold" } };
+      chunk.forEach((_, ci2) => { colStyles[ci2 + 1] = { cellWidth: colW, halign: "center" }; });
+
+      autoTable(doc, {
+        startY: tableY,
+        head: [["Metric", ...chunk.map(h => pdfSafe(shortHosp(h.hospital)))]],
+        body: summaryMetrics.map((m, mi) => [
+          m.label,
+          ...chunk.map(h => (h.metrics[mi] !== null && h.metrics[mi] !== undefined ? `${h.metrics[mi]}%` : "-"))
+        ]),
+        styles: { fontSize: chunk.length > 8 ? 6.5 : 8, cellPadding: chunk.length > 8 ? 1.6 : 2.5, overflow: "linebreak", valign: "middle" },
+        headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold", fontSize: chunk.length > 8 ? 5.5 : 7.5, halign: "center", valign: "bottom", cellPadding: chunk.length > 8 ? { top: 2, right: 0.8, bottom: 2, left: 0.8 } : 2.5 },
+        columnStyles: colStyles,
+        alternateRowStyles: { fillColor: [240, 237, 234] },
+        margin: { left: 14, right: 14 },
+        theme: "plain",
+        tableWidth: 182,
+      });
+      tableY = (doc.lastAutoTable?.finalY || tableY) + 8;
     });
   }
 
