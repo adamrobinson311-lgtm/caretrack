@@ -173,9 +173,35 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
   doc.setTextColor(168, 200, 208);
   doc.setFontSize(11);
   doc.text(`Generated ${today}`, 20, 148);
-  doc.text(`${entries.length} units audited`, 20, 156);
-  doc.text(hospitals.length > 0 ? hospitals.join("  ·  ") : "All Hospitals", 20, 164);
-  if (preparedBy) { doc.text(`Prepared by ${preparedBy}`, 20, 172); }
+  doc.text(`${entries.length} units audited${hospitals.length > 1 ? `  ·  ${hospitals.length} facilities` : ""}`, 20, 156);
+
+  // The facility list was a single unwrapped line, so anything past four or
+  // five hospitals ran off the right edge of the page. Wrap it to the text
+  // column and clamp to three lines, summarising the overflow.
+  const listW = 170;          // 20mm left margin to the right accent bar
+  const listSize = hospitals.length > 6 ? 9 : 11;
+  doc.setFontSize(listSize);
+  let listY = 164;
+  if (hospitals.length === 0) {
+    doc.text("All Hospitals", 20, listY);
+    listY += 8;
+  } else {
+    const buildLines = (shown, hidden) =>
+      doc.splitTextToSize(pdfSafe(shown.join("  ·  ") + (hidden > 0 ? `  ·  +${hidden} more` : "")), listW);
+    let shown = hospitals.length;
+    let listLines = buildLines(hospitals, 0);
+    while (listLines.length > 3 && shown > 1) {
+      shown--;
+      listLines = buildLines(hospitals.slice(0, shown), hospitals.length - shown);
+    }
+    doc.text(listLines, 20, listY);
+    listY += listLines.length * listSize * 0.42 + 3;
+  }
+
+  if (preparedBy) {
+    doc.setFontSize(11);
+    doc.text(`Prepared by ${preparedBy}`, 20, listY);
+  }
 
   doc.setFontSize(22);
   doc.setFont("helvetica", "bold");

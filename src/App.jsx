@@ -6787,6 +6787,7 @@ export default function App() {
                 "PowerPoint compliance cards resize to fit the metric count — at nine metrics the cards previously ran off the right edge of the slide",
                 "PowerPoint hospital chart labels are angled and scaled so twelve facility names stay readable, with the shared prefix moved to a note above the chart",
                 "PowerPoint session log now fits the slide when hospital names wrap onto two lines, and includes the Kaiser and Mayo metric columns",
+                "PDF and PowerPoint title pages now wrap the facility list instead of running it off the edge of the page — the roster wraps to three lines, adds a facility count, and collapses any remainder into a +N more",
               ]},
               { version: "3.9", date: "August 2026", badge: null, items: [
                 "Compliance percentages now pool patients across sessions instead of averaging each session's percentage — a metric where 8 of 16 patients qualified now correctly reads 50%, not a session-weighted figure like 54%; applied everywhere numbers appear: dashboard, Performers, PDF, PowerPoint, Excel and the server-rendered report [Critical]",
