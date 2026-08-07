@@ -1,4 +1,4 @@
-// CareTrack v2.9
+// CareTrack v4.0
 import { useState, useEffect, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -105,6 +105,11 @@ const defaultForm = () => ({
   hospital: "", protocol_for_use: "", location: "", notes: "",
   ...Object.fromEntries([...METRICS, ...MAYO_METRICS, ...KAISER_METRICS, ...KAISER_SOUTH_SAC_METRICS].flatMap(m => [[`${m.id}_num`, ""], [`${m.id}_den`, ""]]))
 });
+
+// Normalise a person's name for identity matching. Collapses case and
+// whitespace so duplicate user_profiles rows ("Haley Miller" / "haley  miller")
+// resolve to a single person instead of producing duplicate chart rows.
+const normPerson = (s) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
 
 const pct = (n, d) => { const nv = parseFloat(n), dv = parseFloat(d); if (!dv || isNaN(nv) || isNaN(dv)) return null; return Math.round((nv / dv) * 100); };
 
@@ -1446,7 +1451,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "3.9";
+  const CURRENT_VERSION = "4.0";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -4543,7 +4548,13 @@ export default function App() {
             <div style={{ marginBottom: 24 }}>
               <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.primary, letterSpacing: "0.12em", marginBottom: 4 }}>{(isVP || isAdmin) ? "ALL REGIONS" : "MY REGION"}</div>
               <h1 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 26, fontWeight: 400, marginBottom: 4 }}>{(isVP || isAdmin) ? "All Regions" : (myRegion || "Region")}</h1>
-              <p style={{ color: C.inkMid, fontSize: 13 }}>{(isAdmin ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical') : regionReps).length} rep{regionReps.length !== 1 ? "s" : ""} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
+              <p style={{ color: C.inkMid, fontSize: 13 }}>{(() => {
+                const list = isAdmin
+                  ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical')
+                  : regionReps;
+                const n = new Set(list.map(p => normPerson(p.full_name || p.email)).filter(Boolean)).size;
+                return `${n} rep${n !== 1 ? "s" : ""}`;
+              })()} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
             </div>
 
             {regionLoading && !isAdmin ? (
@@ -4587,13 +4598,31 @@ export default function App() {
                     return sum + (parseInt(e.matt_applied_den) || 0);
                   }, 0);
 
-                  const chartData = tabReps.map(rep => {
+                  // Collapse duplicate user_profiles rows into one entry per person.
+                  // Session matching is case-insensitive, so two profile rows differing
+                  // only in case would each claim the SAME sessions and double-count.
+                  const repMap = new Map();
+                  tabReps.forEach(rep => {
                     const name = rep.full_name || rep.email;
-                    const repSessions = filterByPeriod(tabEntries.filter(e => e.logged_by?.toLowerCase() === name?.toLowerCase()));
-                    const parts = name.split(" ").filter(Boolean);
+                    const key = normPerson(name);
+                    if (!key) return;
+                    if (!repMap.has(key)) repMap.set(key, name);
+                  });
+
+                  let chartData = [...repMap.entries()].map(([key, name]) => {
+                    const repSessions = filterByPeriod(tabEntries.filter(e => normPerson(e.logged_by) === key));
+                    const parts = name.trim().split(" ").filter(Boolean);
                     const shortName = parts.length >= 2 ? `${parts[0]} ${parts[parts.length - 1][0]}.` : parts[0] || name;
-                    return { name: shortName, fullName: name, sessions: repSessions.length, beds: bedsAudited(repSessions) };
-                  }).sort((a, b) => b[chartMode] - a[chartMode]);
+                    return { key, name: shortName, fullName: name, sessions: repSessions.length, beds: bedsAudited(repSessions) };
+                  });
+
+                  // Two different people can share a "First L." short name — show the
+                  // full name for any that collide so the chart stays readable.
+                  const shortCounts = {};
+                  chartData.forEach(d => { shortCounts[d.name] = (shortCounts[d.name] || 0) + 1; });
+                  chartData = chartData
+                    .map(d => (shortCounts[d.name] > 1 ? { ...d, name: d.fullName } : d))
+                    .sort((a, b) => b[chartMode] - a[chartMode]);
 
                   const maxVal = Math.max(...chartData.map(d => d[chartMode]), 1);
 
@@ -4624,8 +4653,8 @@ export default function App() {
                           const val = d[chartMode];
                           const barPct = maxVal > 0 ? (val / maxVal) * 100 : 0;
                           return (
-                            <div key={d.fullName} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                              <div style={{ width: 90, fontSize: 11, color: C.inkLight, textAlign: "right", flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={d.fullName}>{d.name}</div>
+                            <div key={d.key} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                              <div style={{ width: 112, fontSize: 11, color: C.inkLight, textAlign: "right", flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={d.fullName}>{d.name}</div>
                               <div style={{ flex: 1, height: 28, background: C.bg, borderRadius: 4, overflow: "hidden", position: "relative" }}>
                                 <div style={{ height: "100%", width: `${barPct}%`, background: C.primary, borderRadius: 4, transition: "width 0.5s ease", minWidth: val > 0 ? 4 : 0 }} />
                               </div>
@@ -6744,7 +6773,13 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "3.9", date: "August 2026", badge: "LATEST", items: [
+              { version: "4.0", date: "August 2026", badge: "LATEST", items: [
+                "Rep Comparison chart no longer repeats the same rep — reps with more than one profile record (usually differing only in capitalisation or spacing) were each drawing their own bar and claiming the same sessions, so a rep with three records appeared three times with identical totals; all records for a person now resolve to one bar [Critical]",
+                "Rep Comparison bars now re-sort correctly when switching between SESSIONS and PT BEDS — duplicate rep names were breaking the ordering, leaving bars in a scrambled sequence that didn't match their values",
+                "Two different reps who share a first name and last initial (for example two David A's) now show their full names instead of an identical abbreviation",
+                "All Regions rep count now counts people rather than profile records",
+              ]},
+              { version: "3.9", date: "August 2026", badge: null, items: [
                 "Compliance percentages now pool patients across sessions instead of averaging each session's percentage — a metric where 8 of 16 patients qualified now correctly reads 50%, not a session-weighted figure like 54%; applied everywhere numbers appear: dashboard, Performers, PDF, PowerPoint, Excel and the server-rendered report [Critical]",
                 "New Assessment tab — walk a unit and catalog each product with its part number, the hospital's own item number, the protocol it's used under, the workflow actually in practice, and up to three photos; includes a History view and PDF/Excel export, and is kept entirely separate from compliance sessions so it never affects audit numbers",
                 "Duplicate-hospital detection in Admin now ignores boilerplate words (medical, center, hospital) and requires an 85% match, so distinct facilities that share those words are no longer flagged as duplicates",
