@@ -1,5 +1,5 @@
 // CareTrack v4.0
-import { useState, useEffect, useRef, Fragment } from "react";
+import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
 import { generatePptx } from "./generatePptx";
@@ -1542,6 +1542,15 @@ export default function App() {
 
   // Director role — derived from user_profiles once loaded
   const myProfile = userProfiles.find(p => p.email === user?.email);
+  // Every name this account's sessions may be filed under. Sessions store a
+  // text name, not a user id, so a profile rename leaves older rows under the
+  // previous spelling — match all of them.
+  const myNameKeys = useMemo(() => new Set(
+    [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]
+      .map(n => (n || "").trim().toLowerCase()).filter(Boolean)
+  ), [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]);
+  const isMySession = (e) => myNameKeys.has((e?.logged_by || "").trim().toLowerCase());
+
   const isDirector = !isAdmin && myProfile?.role === "director";
   const isVP = !isAdmin && myProfile?.role === "vp";
   // KAM: either explicit role, OR admin with KAM accounts assigned
@@ -1562,12 +1571,11 @@ export default function App() {
   // When impersonating, override the display name and filter entries to that user only
   const userName = viewAsUser
     ? (viewAsUser.full_name || viewAsUser.email)
-    : (user?.user_metadata?.full_name || user?.email || "");
+    : ((myProfile?.full_name || "").trim() || user?.user_metadata?.full_name || user?.email || "");
 
   // Session streak — count consecutive weeks with at least one session logged by this user
   const streak = (() => {
-    const userName2 = user?.user_metadata?.full_name || user?.email || "";
-    const myEntries = entries.filter(e => e.logged_by === userName2 || !userName2);
+    const myEntries = myNameKeys.size === 0 ? entries : entries.filter(isMySession);
     if (myEntries.length === 0) return 0;
     const getWeekKey = (dateStr) => {
       const d = new Date(dateStr);
@@ -1913,8 +1921,9 @@ export default function App() {
     if (!isOnline || !user || offlineQueue.length === 0) return;
     (async () => {
       setSyncing(true);
-      // userName defined above (proxy-aware)
-  const realUserName = user?.user_metadata?.full_name || user?.email || "";
+      // Match the online save path — profile name first, auth metadata as fallback.
+  const realUserName = (myProfile?.full_name || "").trim()
+    || user?.user_metadata?.full_name || user?.email || "";
       const failed = [];
       let successCount = 0;
       for (const session of offlineQueue) {
@@ -1942,13 +1951,31 @@ export default function App() {
     if (!user) return;
     (async () => {
       setLoading(true);
-      const userName = user?.user_metadata?.full_name || user?.email;
+
+      // The canonical display name lives in user_profiles. Auth metadata is set
+      // at signup and drifts — a rep invited or self-registered with only a
+      // first name keeps that first name in user_metadata forever, so their
+      // sessions were attributed to "Kelly" rather than "Kelly Riesinger".
+      // Query the profile up front (userProfiles state isn't populated yet) and
+      // match sessions against EVERY name this account has been known by, so
+      // nobody loses history while records are being reconciled.
+      const { data: myProfileRow } = await supabase.from("user_profiles")
+        .select("full_name, role, clinical_hospital")
+        .eq("email", user.email)
+        .maybeSingle();
+
+      const nameCandidates = [...new Set(
+        [myProfileRow?.full_name, user?.user_metadata?.full_name, user?.email]
+          .map(n => (n || "").trim())
+          .filter(Boolean)
+      )];
+      const userName = nameCandidates[0];
       const isAdminUser = ADMIN_EMAILS.includes(user?.email); // uses real user always
 
       // Step 1: Fetch user's own sessions to discover which hospitals they've logged for
       const { data: ownData, error } = await fetchAllRows(() => supabase.from("sessions")
         .select("*")
-        .eq("logged_by", userName)
+        .in("logged_by", nameCandidates)
         .order("created_at", { ascending: true }));
       if (error) { setDbError("Could not connect to database."); setLoading(false); return; }
       // Successful fetch — clear any prior connection error so the banner doesn't linger.
@@ -1983,12 +2010,7 @@ export default function App() {
       // Clinical users: ALSO fetch all sessions visible to them at their assigned
       // hospital (their rep's sessions + their own, courtesy of RLS).
       // The default fetch above only matches by logged_by, which misses the rep.
-      // We query my own profile directly because myProfile state isn't populated yet
-      // (userProfiles is set later in this same effect).
-      const { data: myProfileRow } = await supabase.from("user_profiles")
-        .select("role, clinical_hospital")
-        .eq("email", user.email)
-        .maybeSingle();
+      // myProfileRow was fetched at the top of this effect.
       if (myProfileRow?.role === "clinical" && myProfileRow?.clinical_hospital) {
         const { data: clinicalData, error: clinicalErr } = await fetchAllRows(() => supabase.from("sessions")
           .select("*")
@@ -2218,7 +2240,11 @@ export default function App() {
     }
 
     setSaving(true); setSaveError(null);
-    const baseUserName = user?.user_metadata?.full_name || user?.email || "Unknown";
+    // Attribution follows user_profiles.full_name, the name admins actually
+    // maintain. Auth metadata is only a fallback: it's captured once at signup
+    // and never revised, which is how first-name-only attributions appeared.
+    const baseUserName = (myProfile?.full_name || "").trim()
+      || user?.user_metadata?.full_name || user?.email || "Unknown";
     // Clinical users get a combined "Name (Clinical, Hospital)" attribution so
     // both the rep and the clinical user can see the session in their dashboards.
     const userName = isClinical && myProfile?.clinical_hospital
@@ -2797,8 +2823,12 @@ export default function App() {
       setPulling(true);
       haptic("light");
       // Refetch sessions
-      const uName = user?.user_metadata?.full_name || user?.email;
-      const { data, error: refreshErr } = await fetchAllRows(() => supabase.from("sessions").select("*").eq("logged_by", uName).order("created_at", { ascending: true }));
+      // Match every name this account's sessions may be stored under.
+      const uNames = [...new Set(
+        [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]
+          .map(n => (n || "").trim()).filter(Boolean)
+      )];
+      const { data, error: refreshErr } = await fetchAllRows(() => supabase.from("sessions").select("*").in("logged_by", uNames).order("created_at", { ascending: true }));
       // On a partial fetch, keep the existing full dataset rather than replacing it with a truncated one.
       if (refreshErr) setDbError("Refresh failed partway — showing previously loaded data. Pull again or reload to retry.");
       else if (data) setEntries(data);
@@ -3233,8 +3263,7 @@ export default function App() {
               const thisYear = now.getFullYear();
               const lastMonth = thisMonth === 0 ? 11 : thisMonth - 1;
               const lastMonthYear = thisMonth === 0 ? thisYear - 1 : thisYear;
-              const myName = user?.user_metadata?.full_name || user?.email || "";
-              const myEntries = isKAM ? kamEntries : entries.filter(e => e.logged_by === myName);
+              const myEntries = isKAM ? kamEntries : entries.filter(isMySession);
               const thisMonthSessions = myEntries.filter(e => {
                 if (!e.date) return false;
                 const [y, m] = e.date.split("-").map(Number);
@@ -3637,8 +3666,7 @@ export default function App() {
                 </div>
                 {/* ── Last Session Card ── */}
                 {(() => {
-                  const myName = user?.user_metadata?.full_name || user?.email || "";
-                  const mySessions = (isDirector || isVP) ? proxyEntries : proxyEntries.filter(e => e.logged_by === myName);
+                  const mySessions = (isDirector || isVP) ? proxyEntries : proxyEntries.filter(isMySession);
                   const last = [...mySessions].sort((a, b) => (b.created_at || b.date || "").localeCompare(a.created_at || a.date || ""))[0];
                   if (!last) return null;
                   const metrics = getMetrics(last.hospital);
@@ -3689,8 +3717,7 @@ export default function App() {
                 })()}
                 {/* ── Getting Started Checklist ── */}
                 {showChecklist && !isAdmin && !isDirector && !isVP && (() => {
-                  const myName = user?.user_metadata?.full_name || user?.email || "";
-                  const mySessions = entries.filter(e => e.logged_by === myName && e.hospital !== "Practice Hospital");
+                  const mySessions = entries.filter(e => isMySession(e) && e.hospital !== "Practice Hospital");
                   const hasLoggedSession = mySessions.length > 0;
                   const hasAddedHospital = mySessions.some(e => e.hospital);
                   const hasUsedPerBed = mySessions.some(e => e.bed_data && e.bed_data.length > 0);
@@ -4437,9 +4464,8 @@ export default function App() {
         {tab === "planner" && (() => {
           const perfEntries = ((isDirector || isVP) ? [...entries, ...regionEntries].filter((e, i, arr) => arr.findIndex(x => x.id === e.id) === i) : isKAM ? kamEntries : entries)
             .filter(e => (isDirector || isVP) && repFilter !== "All" ? e.logged_by === repFilter : true);
-          const myName = user?.user_metadata?.full_name || user?.email || "";
           // KAM sees all sessions at their accounts; reps see only their own; directors/VPs see all region
-          const relevantEntries = (isDirector || isVP) || isKAM ? perfEntries : perfEntries.filter(e => e.logged_by === myName);
+          const relevantEntries = (isDirector || isVP) || isKAM ? perfEntries : perfEntries.filter(isMySession);
           const today = new Date();
 
           const hospitalData = hospitals.filter(h => !isTrialHospital(h)).map(hospital => {
@@ -6788,6 +6814,8 @@ export default function App() {
                 "PowerPoint hospital chart labels are angled and scaled so twelve facility names stay readable, with the shared prefix moved to a note above the chart",
                 "PowerPoint session log now fits the slide when hospital names wrap onto two lines, and includes the Kaiser and Mayo metric columns",
                 "PDF and PowerPoint title pages now wrap the facility list instead of running it off the edge of the page — the roster wraps to three lines, adds a facility count, and collapses any remainder into a +N more",
+                "Sessions are now attributed using the name on the user's profile rather than the one captured when they first signed up, so a rep who registered with only a first name no longer has their sessions filed under it [Critical]",
+                "Reps whose name has since been corrected still see their full history — sessions are matched against every name the account has been known by, so nothing disappears while records are reconciled",
               ]},
               { version: "3.9", date: "August 2026", badge: null, items: [
                 "Compliance percentages now pool patients across sessions instead of averaging each session's percentage — a metric where 8 of 16 patients qualified now correctly reads 50%, not a session-weighted figure like 54%; applied everywhere numbers appear: dashboard, Performers, PDF, PowerPoint, Excel and the server-rendered report [Critical]",
