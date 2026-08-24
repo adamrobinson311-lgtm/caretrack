@@ -6811,6 +6811,7 @@ export default function App() {
             {[
               { version: "4.1", date: "August 2026", badge: "LATEST", items: [
                 "AI Summary works again — the dashboard's AI Clinical Analysis had been failing silently since mid-June because it was still calling an Anthropic model that was retired on 15 June 2026; every request came back rejected and the panel simply read \"Unable to generate summary\" [Critical]",
+                "AI Summary now runs on a current generation model — noticeably more reliable with the percentages it is given, so trend and outlier statements match the underlying numbers, and it holds to the requested length and plain-paragraph format",
                 "AI Summary now reports why it failed — the panel showed the same generic message whether the cause was a retired model, a rejected key, an exhausted balance or a rate limit, which made the outage impossible to diagnose from the app; the actual reason is now shown",
                 "The Anthropic API key is no longer sent to the browser — the summary request now runs on the server, so the key is not readable in the page source",
                 "Very wide date ranges no longer break the AI Summary — a full-year, all-region request could send more session data than the model accepts and would fail outright; the request is now capped at the most recent sessions in range and notes when it has trimmed",

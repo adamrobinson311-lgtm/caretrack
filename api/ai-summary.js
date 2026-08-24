@@ -3,7 +3,7 @@
 // Keeps ANTHROPIC_API_KEY out of the client bundle (REACT_APP_* is public).
 // Client posts { rows } and gets back { summary } or { error }.
 
-const MODEL = "claude-sonnet-4-6";
+const MODEL = "claude-sonnet-5";
 const MAX_ROWS = 400;      // hard cap so a wide date range can't blow up the prompt
 const MAX_CHARS = 120000;  // ~30k tokens of session data, well inside limits
 
