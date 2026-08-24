@@ -1,4 +1,4 @@
-// CareTrack v4.0
+// CareTrack v4.1
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -1451,7 +1451,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.0";
+  const CURRENT_VERSION = "4.1";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -2773,15 +2773,25 @@ export default function App() {
         const mStr = METRICS.map(m => `${m.label}: ${pct(e[`${m.id}_num`], e[`${m.id}_den`]) ?? "N/A"}%`).join(", ");
         return `Date: ${e.date} | Hospital: ${e.hospital || "N/A"} | Location: ${e.location || "N/A"} | ${mStr}${e.notes ? ` | Notes: ${e.notes}` : ""}`;
       }).join("\n");
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      // Routed through /api/ai-summary so the Anthropic key stays server-side.
+      // The prompt and model pin live in api/ai-summary.js.
+      const res = await fetch("/api/ai-summary", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": process.env.REACT_APP_ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, messages: [{ role: "user", content: `You are a clinical quality analyst reviewing wound care and pressure injury prevention compliance data. Analyze the following data and provide:\n1. Overall compliance trend\n2. Top performing and underperforming metrics\n3. Notable patterns by hospital or location\n4. 2-3 actionable recommendations\n\nData:\n${rows}\n\nUnder 250 words. Plain paragraphs only.` }] })
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows }),
       });
       const data = await res.json();
-      setSummary(data.content?.map(c => c.text || "").join("") || "Unable to generate summary.");
+      if (!res.ok || data.error) {
+        console.error("AI summary failed:", res.status, data);
+        setSummary(`Unable to generate summary — ${data.error || `HTTP ${res.status}`}`);
+      } else {
+        setSummary(data.summary || "Unable to generate summary — empty response.");
+      }
       setTimeout(() => summaryRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
-    } catch { setSummary("Error generating summary. Please check API connectivity."); }
+    } catch (err) {
+      console.error("AI summary error:", err);
+      setSummary(`Error generating summary — ${err?.message || "check API connectivity"}`);
+    }
     setSummarizing(false);
   };
 
@@ -6799,7 +6809,13 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.0", date: "August 2026", badge: "LATEST", items: [
+              { version: "4.1", date: "August 2026", badge: "LATEST", items: [
+                "AI Summary works again — the dashboard's AI Clinical Analysis had been failing silently since mid-June because it was still calling an Anthropic model that was retired on 15 June 2026; every request came back rejected and the panel simply read \"Unable to generate summary\" [Critical]",
+                "AI Summary now reports why it failed — the panel showed the same generic message whether the cause was a retired model, a rejected key, an exhausted balance or a rate limit, which made the outage impossible to diagnose from the app; the actual reason is now shown",
+                "The Anthropic API key is no longer sent to the browser — the summary request now runs on the server, so the key is not readable in the page source",
+                "Very wide date ranges no longer break the AI Summary — a full-year, all-region request could send more session data than the model accepts and would fail outright; the request is now capped at the most recent sessions in range and notes when it has trimmed",
+              ]},
+              { version: "4.0", date: "August 2026", badge: null, items: [
                 "Rep Comparison chart no longer repeats the same rep — reps with more than one profile record (usually differing only in capitalisation or spacing) were each drawing their own bar and claiming the same sessions, so a rep with three records appeared three times with identical totals; all records for a person now resolve to one bar [Critical]",
                 "Rep Comparison bars now re-sort correctly when switching between SESSIONS and PT BEDS — duplicate rep names were breaking the ordering, leaving bars in a scrambled sequence that didn't match their values",
                 "Two different reps who share a first name and last initial (for example two David A's) now show their full names instead of an identical abbreviation",
