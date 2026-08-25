@@ -1,13 +1,35 @@
-// CareTrack v2.9
-import { useState, useEffect, useRef, Fragment } from "react";
+// CareTrack v4.1
+import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
 import { generatePptx } from "./generatePptx";
 import { generatePdf } from "./generatePdf";
 import { generateXlsx } from "./generateXlsx";
 import { MetricIcon } from "./MetricIcons";
+import AssessmentTab from "./AssessmentTab";
 
 const ADMIN_EMAILS = ["arobinson@hovertechinternational.com", "edoherty@hovertechinternational.com"];
+
+// PostgREST caps every query at 1000 rows server-side, so a plain .select()
+// silently truncates once the table grows past that. This pages through with
+// .range() until a short page comes back, returning every matching row.
+// `queryFactory` MUST return a fresh query builder each call (select + filters
+// + order, but NO .range()) so .range() can be applied cleanly per page.
+const PAGE_SIZE = 1000;
+async function fetchAllRows(queryFactory) {
+  let from = 0;
+  let all = [];
+  // Hard ceiling of 100 pages (100k rows) so a logic error can never loop forever.
+  for (let page = 0; page < 100; page++) {
+    const { data, error } = await queryFactory().range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: all, error };
+    const batch = data || [];
+    all = all.concat(batch);
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return { data: all, error: null };
+}
 
 const LIGHT = {
   bg: "#f5f3f1", surface: "#ffffff", surfaceAlt: "#DEDAD9", border: "#cec9c7", borderDark: "#b8b2af",
@@ -48,6 +70,11 @@ const KAISER_METRICS = [
   { id: "turn_clock",       label: "Turn Clock",                     desc: "Qualifying patients with Turn Clock compliance" },
 ];
 
+// Kaiser South Sacramento-only opt-in metric (functions like the KAISER_METRICS above)
+const KAISER_SOUTH_SAC_METRICS = [
+  { id: "air_supply_connected", label: "Air Supply Connected",       desc: "Was the air supply unit connected?" },
+];
+
 const METRIC_BUCKETS = [
   { label: "Patient Met Criteria", ids: ["turning_criteria"] },
   { label: "Matt Compliance", ids: ["matt_applied", "matt_proper"] },
@@ -55,7 +82,7 @@ const METRIC_BUCKETS = [
   { label: "Air Supply", ids: ["air_supply"] },
 ];
 const MAYO_BUCKET   = { label: "Air Supply",      ids: ["air_supply", "air_reposition"] };
-const KAISER_BUCKET = { label: "Kaiser Metrics", ids: ["heel_boots", "turn_clock"] };
+const KAISER_BUCKET = { label: "Kaiser Metrics", ids: ["heel_boots", "turn_clock", "air_supply_connected"] };
 const getBuckets = (hospital) => {
   let buckets = METRIC_BUCKETS.map(b => b.label === "Air Supply" && isMayo(hospital) ? MAYO_BUCKET : b);
   if (isKaiser(hospital)) buckets = [...buckets, KAISER_BUCKET];
@@ -64,19 +91,49 @@ const getBuckets = (hospital) => {
 
 const isMayo   = (hospital) => hospital && hospital.toLowerCase().includes("mayo");
 const isKaiser = (hospital) => hospital && hospital.toLowerCase().includes("kaiser");
+// Kaiser South Sacramento gets the extra opt-in "Air Supply Connected" metric
+const isKaiserSouthSac = (hospital) => isKaiser(hospital) && hospital.toLowerCase().includes("south sac");
 const getMetrics = (hospital) => [
   ...METRICS,
   ...(isMayo(hospital)   ? MAYO_METRICS   : []),
   ...(isKaiser(hospital) ? KAISER_METRICS : []),
+  ...(isKaiserSouthSac(hospital) ? KAISER_SOUTH_SAC_METRICS : []),
 ];
 
 const defaultForm = () => ({
   date: new Date().toISOString().slice(0, 10),
   hospital: "", protocol_for_use: "", location: "", notes: "",
-  ...Object.fromEntries([...METRICS, ...MAYO_METRICS, ...KAISER_METRICS].flatMap(m => [[`${m.id}_num`, ""], [`${m.id}_den`, ""]]))
+  ...Object.fromEntries([...METRICS, ...MAYO_METRICS, ...KAISER_METRICS, ...KAISER_SOUTH_SAC_METRICS].flatMap(m => [[`${m.id}_num`, ""], [`${m.id}_den`, ""]]))
 });
 
+// Normalise a person's name for identity matching. Collapses case and
+// whitespace so duplicate user_profiles rows ("Haley Miller" / "haley  miller")
+// resolve to a single person instead of producing duplicate chart rows.
+const normPerson = (s) => (s || "").trim().toLowerCase().replace(/\s+/g, " ");
+
 const pct = (n, d) => { const nv = parseFloat(n), dv = parseFloat(d); if (!dv || isNaN(nv) || isNaN(dv)) return null; return Math.round((nv / dv) * 100); };
+
+// Pooled compliance rate: sum numerators and denominators across all sessions,
+// then divide once. Averaging per-session percentages (the old approach)
+// weighted a 4-patient session the same as a 30-patient one and drifted off
+// the true rate — 8 of 16 patients with air = 50%, not 54%.
+const pooledRate = (entries, metricId) => {
+  let num = 0, den = 0;
+  for (const e of entries) {
+    const n = parseFloat(e[`${metricId}_num`]), d = parseFloat(e[`${metricId}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
+// Pooled overall across several metrics: pool every metric's num/den together.
+const pooledOverall = (entries, metrics) => {
+  let num = 0, den = 0;
+  for (const m of metrics) for (const e of entries) {
+    const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+    if (!isNaN(n) && !isNaN(d) && d > 0) { num += n; den += d; }
+  }
+  return den > 0 ? Math.round((num / den) * 100) : null;
+};
 const pctColor = (v) => { if (v === null) return C.inkLight; if (v >= 90) return C.green; if (v >= 70) return C.amber; return C.red; };
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
 const isInStandaloneMode = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
@@ -94,7 +151,7 @@ const formatTimestamp = (ts, date) => {
 
 // ── Login Screen ─────────────────────────────────────────────────────────────
 const LoginScreen = ({ onLogin }) => {
-  const [mode, setMode] = useState("login"); // login | signup | forgot
+  const [mode, setMode] = useState("login"); // login | signup | forgot | verify
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -104,6 +161,7 @@ const LoginScreen = ({ onLogin }) => {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [pendingApproval, setPendingApproval] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
 
   const REGIONS = ["Northeast", "West", "Central", "Southeast"];
 
@@ -129,9 +187,53 @@ const LoginScreen = ({ onLogin }) => {
       }
       setPendingApproval(true);
     } else if (mode === "forgot") {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+      // Send a 6-digit OTP code to the user's email. Email scanners can
+      // pre-fetch links all they want — they can't type a code into our app,
+      // so the code stays valid until the real user enters it.
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { shouldCreateUser: false },
+      });
       if (error) setError(error.message);
-      else setMessage("Password reset email sent — check your inbox.");
+      else {
+        setMessage("Check your inbox for a verification code.");
+        setMode("verify");
+      }
+    } else if (mode === "verify") {
+      // User typed the code from their email.
+      //
+      // Supabase issues the token under different types depending on the
+      // account's state: `email`/`magiclink` for a confirmed address, but
+      // `signup` for a user who was approved and never confirmed, and
+      // `recovery` if the token came from a reset template. Verifying with
+      // the wrong type returns the SAME "token has expired or is invalid"
+      // error as a genuinely dead code, so a perfectly good code looks
+      // rejected. A failed verify does not consume the token, so we walk
+      // the types until one succeeds.
+      const code = otpCode.trim();
+      if (code.length < 6) { setError("Enter the code from your email."); setLoading(false); return; }
+      const otpTypes = ["email", "magiclink", "signup", "recovery"];
+      let otpSession = null, otpError = null;
+      for (const t of otpTypes) {
+        const { data, error } = await supabase.auth.verifyOtp({ email, token: code, type: t });
+        if (!error && data?.session) { otpSession = data.session; otpError = null; break; }
+        otpError = error;
+      }
+      if (!otpSession) {
+        const m = (otpError?.message || "").toLowerCase();
+        setError(
+          m.includes("security purposes") || m.includes("rate limit")
+            ? "Too many attempts. Wait 60 seconds and try again."
+            : "That code didn't work. Codes are single-use and expire after one hour — if you requested more than one, use the code from the newest email, or tap Resend below."
+        );
+        setLoading(false);
+        return;
+      }
+      // Manually trigger the password reset UI since verifyOtp doesn't fire
+      // the PASSWORD_RECOVERY auth event the way email-link recovery does.
+      // We pass control via a top-level trigger — dispatching a custom event
+      // the App listens for.
+      window.dispatchEvent(new CustomEvent("caretrack:show-password-reset"));
     } else {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) { setError(error.message); setLoading(false); return; }
@@ -190,10 +292,13 @@ const LoginScreen = ({ onLogin }) => {
         </div>
         <div style={{ background: C.surface, borderRadius: 16, padding: "36px", boxShadow: "0 4px 32px rgba(79,110,119,0.10)" }}>
           <h2 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 22, fontWeight: 400, color: C.ink, marginBottom: 4 }}>
-            {mode === "login" ? "Welcome back" : mode === "signup" ? "Request access" : "Reset password"}
+            {mode === "login" ? "Welcome back" : mode === "signup" ? "Request access" : mode === "verify" ? "Enter code" : "Reset password"}
           </h2>
           <p style={{ fontSize: 13, color: C.inkLight, marginBottom: 28 }}>
-            {mode === "login" ? "Sign in to CareTrack" : mode === "signup" ? "Submit your details for admin approval" : "Enter your email and we'll send a reset link"}
+            {mode === "login" ? "Sign in to CareTrack"
+              : mode === "signup" ? "Submit your details for admin approval"
+              : mode === "verify" ? `We sent a verification code to ${email}. Enter it below to reset your password.`
+              : "Enter your email and we'll send you a verification code"}
           </p>
           {error && <div style={{ background: C.redLight, border: `1px solid #f0c8c8`, borderRadius: 8, padding: "10px 14px", fontSize: 13, color: C.red, marginBottom: 20 }}>⚠ {error}</div>}
           {message && <div style={{ background: C.greenLight, border: `1px solid #b8dfc9`, borderRadius: 8, padding: "10px 14px", fontSize: 13, color: C.green, marginBottom: 20 }}>✓ {message}</div>}
@@ -222,11 +327,33 @@ const LoginScreen = ({ onLogin }) => {
                 </div>
               </div>
             </>)}
-            <div>
-              <label style={{ display: "block", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>EMAIL</label>
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@hovertechinternational.com" style={inp} onFocus={e => e.target.style.borderColor = C.primary} onBlur={e => e.target.style.borderColor = C.border} onKeyDown={e => e.key === "Enter" && handleSubmit()} />
-            </div>
-            {mode !== "forgot" && (
+            {mode !== "verify" && (
+              <div>
+                <label style={{ display: "block", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>EMAIL</label>
+                <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@hovertechinternational.com" style={inp} onFocus={e => e.target.style.borderColor = C.primary} onBlur={e => e.target.style.borderColor = C.border} onKeyDown={e => e.key === "Enter" && handleSubmit()} />
+              </div>
+            )}
+            {mode === "verify" && (
+              <div>
+                <label style={{ display: "block", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>VERIFICATION CODE</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="one-time-code"
+                  maxLength={10}
+                  value={otpCode}
+                  onChange={e => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Enter code"
+                  style={{ ...inp, fontSize: 22, letterSpacing: "0.3em", textAlign: "center", fontFamily: "'IBM Plex Mono', monospace" }}
+                  onFocus={e => e.target.style.borderColor = C.primary}
+                  onBlur={e => e.target.style.borderColor = C.border}
+                  onKeyDown={e => e.key === "Enter" && handleSubmit()}
+                  autoFocus
+                />
+              </div>
+            )}
+            {mode !== "forgot" && mode !== "verify" && (
               <div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                   <label style={{ fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em" }}>PASSWORD</label>
@@ -239,12 +366,27 @@ const LoginScreen = ({ onLogin }) => {
             )}
           </div>
           <button onClick={handleSubmit} disabled={loading} style={{ width: "100%", marginTop: 24, background: C.primary, border: "none", borderRadius: 8, padding: "13px", fontSize: 13, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.08em", color: "white", cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.7 : 1 }}>
-            {loading ? "PLEASE WAIT..." : mode === "login" ? "SIGN IN →" : mode === "signup" ? "REQUEST ACCESS →" : "SEND RESET EMAIL →"}
+            {loading ? "PLEASE WAIT..."
+              : mode === "login" ? "SIGN IN →"
+              : mode === "signup" ? "REQUEST ACCESS →"
+              : mode === "verify" ? "VERIFY CODE →"
+              : "SEND CODE →"}
           </button>
           <div style={{ textAlign: "center", marginTop: 20, fontSize: 13, color: C.inkLight }}>
             {mode === "login" && <span>Need access? <button onClick={() => { setMode("signup"); setError(""); setMessage(""); }} style={{ background: "none", border: "none", color: C.primary, cursor: "pointer", fontSize: 13, fontWeight: 500 }}>Request an account</button></span>}
             {mode === "signup" && <span>Already have an account? <button onClick={() => { setMode("login"); setError(""); setMessage(""); }} style={{ background: "none", border: "none", color: C.primary, cursor: "pointer", fontSize: 13, fontWeight: 500 }}>Sign in</button></span>}
             {mode === "forgot" && <span>Remember it? <button onClick={() => { setMode("login"); setError(""); setMessage(""); }} style={{ background: "none", border: "none", color: C.primary, cursor: "pointer", fontSize: 13, fontWeight: 500 }}>Back to sign in</button></span>}
+            {mode === "verify" && <span>Didn't get a code? <button disabled={loading} onClick={async () => {
+              // Send a fresh code without leaving the verify screen. Bouncing
+              // back to `forgot` made users re-submit and then reach for
+              // whichever email sat on top of the inbox, which was often the
+              // stale one — each new request invalidates the previous code.
+              setLoading(true); setError(""); setMessage("");
+              const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
+              if (error) setError(error.message);
+              else { setOtpCode(""); setMessage("New code sent — use the newest email. Earlier codes no longer work."); }
+              setLoading(false);
+            }} style={{ background: "none", border: "none", color: C.primary, cursor: loading ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 500, opacity: loading ? 0.6 : 1 }}>Resend</button></span>}
           </div>
         </div>
         <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: C.inkFaint, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
@@ -252,34 +394,6 @@ const LoginScreen = ({ onLogin }) => {
     </div>
   );
 };
-
-  const handleSubmit = async () => {
-    setLoading(true); setError(""); setMessage("");
-    if (mode === "signup") {
-      const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } });
-      if (error) setError(error.message);
-      else { setMessage("Account created! Check your email to confirm, then log in."); setMode("login"); }
-    } else if (mode === "forgot") {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
-      });
-      if (error) setError(error.message);
-      else setMessage("Password reset email sent — check your inbox.");
-    } else {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) { setError(error.message); }
-      else {
-        const { data: profile } = await supabase.from("user_profiles").select("is_active").eq("email", email).single();
-        if (profile && profile.is_active === false) {
-          await supabase.auth.signOut();
-          setError("Your account has been deactivated. Please contact an administrator.");
-        } else {
-          onLogin(data.user);
-        }
-      }
-    }
-    setLoading(false);
-  };
 
 const PasswordResetScreen = ({ onComplete }) => {
   const [password, setPassword] = useState("");
@@ -1137,12 +1251,15 @@ const UnitInput = ({ value, onChange, hospital }) => {
 };
 
 // ── Unit Manager ─────────────────────────────────────────────────────────────
-const UnitManagerBody = ({ onClose }) => {
+const UnitManagerBody = ({ onClose, clinicalHospital = null }) => {
   const [data, setData] = useState(getHospitalData());
   const [editKey, setEditKey] = useState(null); // "hospital::unit"
   const [editVal, setEditVal] = useState("");
 
-  const hospitals = Object.keys(data).sort();
+  // When a clinical hospital is passed, only show units for that hospital
+  const hospitals = clinicalHospital
+    ? (data[clinicalHospital] ? [clinicalHospital] : [])
+    : Object.keys(data).sort();
 
   const renameUnit = (hospital, oldUnit, newUnit) => {
     if (!newUnit.trim() || newUnit === oldUnit) { setEditKey(null); return; }
@@ -1168,7 +1285,11 @@ const UnitManagerBody = ({ onClose }) => {
   };
 
   if (hospitals.length === 0) return (
-    <div style={{ textAlign: "center", padding: "40px 0", color: C.inkLight, fontSize: 13 }}>No saved units yet. Units are saved automatically when you log sessions.</div>
+    <div style={{ textAlign: "center", padding: "40px 0", color: C.inkLight, fontSize: 13 }}>
+      {clinicalHospital
+        ? `No saved units for ${clinicalHospital} yet. Units are saved automatically when sessions are logged.`
+        : "No saved units yet. Units are saved automatically when you log sessions."}
+    </div>
   );
 
   return (
@@ -1259,7 +1380,7 @@ export default function App() {
   const [adminSection, setAdminSection] = useState("sessions"); // sessions | audit | users | hospitals | auto_reports
   const [reportSchedules, setReportSchedules] = useState([]);
   const [showNewSchedule, setShowNewSchedule] = useState(false);
-  const [scheduleForm, setScheduleForm] = useState({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", period: "30d" });
+  const [scheduleForm, setScheduleForm] = useState({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] });
   const [editingScheduleId, setEditingScheduleId] = useState(null);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleSending, setScheduleSending] = useState(null);
@@ -1330,7 +1451,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "3.3";
+  const CURRENT_VERSION = "4.1";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -1373,6 +1494,7 @@ export default function App() {
   const [inputMode, setInputMode] = useState(() => localStorage.getItem("caretrack_input_mode") || "grid"); // "simple" | "grid"
   const [auditHeelBoots, setAuditHeelBoots] = useState(false);
   const [auditTurnClock, setAuditTurnClock] = useState(false);
+  const [auditAirSupplyConnected, setAuditAirSupplyConnected] = useState(false);
   const [bedGrid, setBedGrid] = useState([]);
   const [bedCount, setBedCount] = useState(0);
   const lastGridKey = useRef("");
@@ -1393,6 +1515,7 @@ export default function App() {
   };
   const [hospitalFilter, setHospitalFilter] = useState("All");
   const [hospitalMultiFilter, setHospitalMultiFilter] = useState([]); // admin/VP-only multi-hospital filter for Dashboard
+  const [userSearch, setUserSearch] = useState(""); // admin User Management search box
   const [unitFilter, setUnitFilter] = useState("All");
   const [repFilter, setRepFilter] = useState("All");
   const [regionSortBy, setRegionSortBy] = useState("avg");
@@ -1419,6 +1542,15 @@ export default function App() {
 
   // Director role — derived from user_profiles once loaded
   const myProfile = userProfiles.find(p => p.email === user?.email);
+  // Every name this account's sessions may be filed under. Sessions store a
+  // text name, not a user id, so a profile rename leaves older rows under the
+  // previous spelling — match all of them.
+  const myNameKeys = useMemo(() => new Set(
+    [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]
+      .map(n => (n || "").trim().toLowerCase()).filter(Boolean)
+  ), [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]);
+  const isMySession = (e) => myNameKeys.has((e?.logged_by || "").trim().toLowerCase());
+
   const isDirector = !isAdmin && myProfile?.role === "director";
   const isVP = !isAdmin && myProfile?.role === "vp";
   // KAM: either explicit role, OR admin with KAM accounts assigned
@@ -1431,20 +1563,19 @@ export default function App() {
   const myRegion = myProfile?.region || "";
   const kamAccounts = myProfile?.accounts || []; // array of hospital names assigned to this KAM
   const regionReps = isVP
-    ? userProfiles.filter(p => p.role !== "vp" && p.role !== "director" && !ADMIN_EMAILS.includes(p.email) && p.email !== user?.email)
-    : userProfiles.filter(p => p.region === myRegion && p.role !== "director" && p.email !== user?.email);
+    ? userProfiles.filter(p => p.role !== "vp" && p.role !== "director" && p.role !== "clinical" && !ADMIN_EMAILS.includes(p.email) && p.email !== user?.email)
+    : userProfiles.filter(p => p.region === myRegion && p.role !== "director" && p.role !== "clinical" && p.email !== user?.email);
   const [regionEntries, setRegionEntries] = useState([]);
   const [regionLoading, setRegionLoading] = useState(false);
   const [kamEntries, setKamEntries] = useState([]);
   // When impersonating, override the display name and filter entries to that user only
   const userName = viewAsUser
     ? (viewAsUser.full_name || viewAsUser.email)
-    : (user?.user_metadata?.full_name || user?.email || "");
+    : ((myProfile?.full_name || "").trim() || user?.user_metadata?.full_name || user?.email || "");
 
   // Session streak — count consecutive weeks with at least one session logged by this user
   const streak = (() => {
-    const userName2 = user?.user_metadata?.full_name || user?.email || "";
-    const myEntries = entries.filter(e => e.logged_by === userName2 || !userName2);
+    const myEntries = myNameKeys.size === 0 ? entries : entries.filter(isMySession);
     if (myEntries.length === 0) return 0;
     const getWeekKey = (dateStr) => {
       const d = new Date(dateStr);
@@ -1465,6 +1596,23 @@ export default function App() {
   })();
 
   useEffect(() => {
+    // Handle PKCE password recovery: when Supabase redirects back with a
+    // ?code=... param, exchange it for a session before the SDK can race
+    // with anything else. This is what makes PKCE flow work end-to-end.
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get("code");
+    if (code) {
+      supabase.auth.exchangeCodeForSession(code).then(({ error }) => {
+        if (error) {
+          console.error("Code exchange failed:", error);
+        }
+        // Strip the code from the URL so refreshes don't try to redeem a
+        // now-consumed code (would error and confuse the user).
+        url.searchParams.delete("code");
+        window.history.replaceState({}, "", url.toString());
+      });
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => { setUser(session?.user ?? null); setAuthLoading(false); });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY") {
@@ -1481,7 +1629,19 @@ export default function App() {
         }
       }
     });
-    return () => subscription.unsubscribe();
+
+    // Listen for the OTP code verification path. verifyOtp doesn't fire a
+    // PASSWORD_RECOVERY auth event the way email-link recovery does, so the
+    // LoginScreen dispatches this custom event after a successful OTP verify.
+    const handleShowPasswordReset = () => {
+      setShowPasswordReset(true);
+    };
+    window.addEventListener("caretrack:show-password-reset", handleShowPasswordReset);
+
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener("caretrack:show-password-reset", handleShowPasswordReset);
+    };
   }, []);
 
   // Active hospital branding
@@ -1503,6 +1663,7 @@ export default function App() {
       // Clinical users get dashboard, history, and log shortcuts
       if (isClinical) {
         if (e.key === "1") setTab("log");
+      if (e.key === "a" || e.key === "A") setTab("assessment");
         if (e.key === "2") setTab("dashboard");
         if (e.key === "3") setTab("history");
         if (e.key === "?" ) setShowChangelog(true);
@@ -1666,6 +1827,25 @@ export default function App() {
     setInviteSuccess(null);
   };
 
+  const handleCancelInvite = async (invite) => {
+    if (!window.confirm(`Cancel the invite to ${invite.email}?\n\nThis will permanently delete the pending invite. The recipient will no longer be able to use the invite link.`)) return;
+    setInviteError(null);
+    try {
+      const { error } = await supabase.from("clinical_invites").delete().eq("id", invite.id);
+      if (error) throw error;
+      await logAudit("CLINICAL_INVITE_CANCELLED", {
+        email: invite.email,
+        name: invite.name,
+        hospital: invite.hospital,
+      });
+      setClinicalInvites(prev => prev.filter(i => i.id !== invite.id));
+      setInviteSuccess(`Invite to ${invite.email} cancelled`);
+      setTimeout(() => setInviteSuccess(null), 4000);
+    } catch (e) {
+      setInviteError("Failed to cancel invite: " + (e.message || "unknown error"));
+    }
+  };
+
   const handleCancelEditRep = () => {
     setEditingRepInviteId(null);
     setEditingRepNewId("");
@@ -1741,8 +1921,9 @@ export default function App() {
     if (!isOnline || !user || offlineQueue.length === 0) return;
     (async () => {
       setSyncing(true);
-      // userName defined above (proxy-aware)
-  const realUserName = user?.user_metadata?.full_name || user?.email || "";
+      // Match the online save path — profile name first, auth metadata as fallback.
+  const realUserName = (myProfile?.full_name || "").trim()
+    || user?.user_metadata?.full_name || user?.email || "";
       const failed = [];
       let successCount = 0;
       for (const session of offlineQueue) {
@@ -1770,14 +1951,32 @@ export default function App() {
     if (!user) return;
     (async () => {
       setLoading(true);
-      const userName = user?.user_metadata?.full_name || user?.email;
+
+      // The canonical display name lives in user_profiles. Auth metadata is set
+      // at signup and drifts — a rep invited or self-registered with only a
+      // first name keeps that first name in user_metadata forever, so their
+      // sessions were attributed to "Kelly" rather than "Kelly Riesinger".
+      // Query the profile up front (userProfiles state isn't populated yet) and
+      // match sessions against EVERY name this account has been known by, so
+      // nobody loses history while records are being reconciled.
+      const { data: myProfileRow } = await supabase.from("user_profiles")
+        .select("full_name, role, clinical_hospital")
+        .eq("email", user.email)
+        .maybeSingle();
+
+      const nameCandidates = [...new Set(
+        [myProfileRow?.full_name, user?.user_metadata?.full_name, user?.email]
+          .map(n => (n || "").trim())
+          .filter(Boolean)
+      )];
+      const userName = nameCandidates[0];
       const isAdminUser = ADMIN_EMAILS.includes(user?.email); // uses real user always
 
       // Step 1: Fetch user's own sessions to discover which hospitals they've logged for
-      const { data: ownData, error } = await supabase.from("sessions")
+      const { data: ownData, error } = await fetchAllRows(() => supabase.from("sessions")
         .select("*")
-        .eq("logged_by", userName)
-        .order("created_at", { ascending: true });
+        .in("logged_by", nameCandidates)
+        .order("created_at", { ascending: true }));
       if (error) { setDbError("Could not connect to database."); setLoading(false); return; }
       // Successful fetch — clear any prior connection error so the banner doesn't linger.
       setDbError(null);
@@ -1793,10 +1992,11 @@ export default function App() {
         const sharedSet = new Set((brandingData || []).filter(b => b.is_shared).map(b => b.hospital));
         const sharedUserHospitals = userHospitals.filter(h => sharedSet.has(h));
         if (sharedUserHospitals.length > 0) {
-          const { data: sharedData } = await supabase.from("sessions")
+          const { data: sharedData, error: sharedErr } = await fetchAllRows(() => supabase.from("sessions")
             .select("*")
             .in("hospital", sharedUserHospitals)
-            .order("created_at", { ascending: true });
+            .order("created_at", { ascending: true }));
+          if (sharedErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
           // Merge own sessions + shared hospital sessions, dedup by id
           const merged = [...(ownData || [])];
           const ownIds = new Set(merged.map(e => e.id));
@@ -1810,17 +2010,13 @@ export default function App() {
       // Clinical users: ALSO fetch all sessions visible to them at their assigned
       // hospital (their rep's sessions + their own, courtesy of RLS).
       // The default fetch above only matches by logged_by, which misses the rep.
-      // We query my own profile directly because myProfile state isn't populated yet
-      // (userProfiles is set later in this same effect).
-      const { data: myProfileRow } = await supabase.from("user_profiles")
-        .select("role, clinical_hospital")
-        .eq("email", user.email)
-        .maybeSingle();
+      // myProfileRow was fetched at the top of this effect.
       if (myProfileRow?.role === "clinical" && myProfileRow?.clinical_hospital) {
-        const { data: clinicalData } = await supabase.from("sessions")
+        const { data: clinicalData, error: clinicalErr } = await fetchAllRows(() => supabase.from("sessions")
           .select("*")
           .eq("hospital", myProfileRow.clinical_hospital)
-          .order("created_at", { ascending: true });
+          .order("created_at", { ascending: true }));
+        if (clinicalErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
         if (clinicalData && clinicalData.length > 0) {
           // Merge with any existing entries, dedup by id
           const existingIds = new Set(allHospitalData.map(e => e.id));
@@ -1836,14 +2032,16 @@ export default function App() {
       });
 
       // Fetch all sessions for national average (metric values only, no PII)
-      const { data: allData } = await supabase.from("sessions")
+      const { data: allData, error: allErr } = await fetchAllRows(() => supabase.from("sessions")
         .select("matt_applied_num,matt_applied_den,wedges_applied_num,wedges_applied_den,turning_criteria_num,turning_criteria_den,matt_proper_num,matt_proper_den,wedges_in_room_num,wedges_in_room_den,wedge_offload_num,wedge_offload_den,air_supply_num,air_supply_den")
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: true }));
+      if (allErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
       setAllEntries(allData || []);
 
       // Admins get all sessions + audit log + user profiles
       if (isAdminUser) {
-        const { data: adminData } = await supabase.from("sessions").select("*").order("created_at", { ascending: true });
+        const { data: adminData, error: adminErr } = await fetchAllRows(() => supabase.from("sessions").select("*").order("created_at", { ascending: true }));
+        if (adminErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
         setAllEntriesFull(adminData || []);
         const { data: auditData } = await supabase.from("audit_log").select("*").order("created_at", { ascending: false }).limit(200);
         setAuditLog(auditData || []);
@@ -1882,9 +2080,10 @@ export default function App() {
     (async () => {
       setRegionLoading(true);
       const repNames = regionReps.map(r => r.full_name || r.email).filter(Boolean);
-      const { data } = await supabase.from("sessions").select("*")
+      const { data, error: regionErr } = await fetchAllRows(() => supabase.from("sessions").select("*")
         .in("logged_by", repNames)
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: true }));
+      if (regionErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
       setRegionEntries(data || []);
       setRegionLoading(false);
     })();
@@ -1894,9 +2093,10 @@ export default function App() {
   useEffect(() => {
     if (!isKAM || kamAccounts.length === 0) return;
     (async () => {
-      const { data } = await supabase.from("sessions").select("*")
+      const { data, error: kamErr } = await fetchAllRows(() => supabase.from("sessions").select("*")
         .in("hospital", kamAccounts)
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: true }));
+      if (kamErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
       setKamEntries(data || []);
     })();
   }, [isKAM, kamAccounts.join(",")]); // eslint-disable-line
@@ -1927,17 +2127,19 @@ export default function App() {
   }, [form.hospital, form.location, inputMode]);
 
   // Auto-sum bed grid values into the form's metric fields
-  // Denominator = beds where the user actively tapped the metric (YES or NO);
-  // numerator = YES taps only. N/A beds and untouched metrics are excluded.
+  // Denominator = beds that are NOT marked N/A (entire bed or per-metric).
+  // Numerator = beds where the rep tapped YES.
+  // Untouched beds count as NO — they visually appear as NO in the grid
+  // (red ✗ default) and reps treat that as their answer.
   useEffect(() => {
     if (inputMode !== "grid" || bedGrid.length === 0) return;
     const activeMetrics = getMetrics(form.hospital);
     const activeBeds2 = bedGrid.filter(b => !b.na);
     const updates = {};
     activeMetrics.forEach(m => {
-      const answered = activeBeds2.filter(b => !b[`${m.id}_na`] && b[`${m.id}_touched`] === true);
-      const totalQ = answered.length;
-      const totalA = answered.reduce((s, b) => s + (b[`${m.id}_a`] === "1" || b[`${m.id}_a`] === 1 ? 1 : 0), 0);
+      const eligible = activeBeds2.filter(b => !b[`${m.id}_na`]);
+      const totalQ = eligible.length;
+      const totalA = eligible.reduce((s, b) => s + (b[`${m.id}_a`] === "1" || b[`${m.id}_a`] === 1 ? 1 : 0), 0);
       updates[`${m.id}_den`] = totalQ > 0 ? String(totalQ) : "";
       updates[`${m.id}_num`] = totalQ > 0 ? String(totalA) : "";
     });
@@ -2012,7 +2214,13 @@ export default function App() {
     if (!form.hospital.trim()) { setSaveError("Hospital name is required."); return; }
     if (!form.location.trim()) { setSaveError("Location / Unit is required."); return; }
     const hasMetric = METRICS.some(m => form[`${m.id}_num`] !== "" && form[`${m.id}_num`] !== "na" && form[`${m.id}_den`] !== "" && form[`${m.id}_den`] !== "na");
-    if (!hasMetric) { setSaveError("Please fill in at least one metric before saving."); return; }
+    if (!hasMetric) {
+      const msg = "⚠️ This session has no metrics filled in. Save anyway?\n\nClick OK to save an empty session (e.g., to record a visit only), or Cancel to go back and add metrics.";
+      if (!window.confirm(msg)) {
+        setSaveError(null);
+        return;
+      }
+    }
 
 
     // Duplicate detection — same date OR logged within last 4 hours for same unit
@@ -2032,7 +2240,11 @@ export default function App() {
     }
 
     setSaving(true); setSaveError(null);
-    const baseUserName = user?.user_metadata?.full_name || user?.email || "Unknown";
+    // Attribution follows user_profiles.full_name, the name admins actually
+    // maintain. Auth metadata is only a fallback: it's captured once at signup
+    // and never revised, which is how first-name-only attributions appeared.
+    const baseUserName = (myProfile?.full_name || "").trim()
+      || user?.user_metadata?.full_name || user?.email || "Unknown";
     // Clinical users get a combined "Name (Clinical, Hospital)" attribution so
     // both the rep and the clinical user can see the session in their dashboards.
     const userName = isClinical && myProfile?.clinical_hospital
@@ -2107,22 +2319,8 @@ export default function App() {
         }
       } catch (e) { console.warn("Shared rep notification failed:", e); }
 
-      // Notify the clinical user's assigned rep when a clinical user logs a session
-      try {
-        if (isClinical && myProfile?.clinical_rep_id) {
-          const rep = userProfiles.find(p => p.id === myProfile.clinical_rep_id);
-          if (rep?.email) {
-            await supabase.functions.invoke("notify-clinical-session", {
-              body: {
-                session: finalData,
-                repEmail: rep.email,
-                repName: rep.full_name || rep.email,
-                clinicalUserName: user?.user_metadata?.full_name || user.email,
-              },
-            });
-          }
-        }
-      } catch (e) { console.warn("Clinical session notification failed:", e); }
+      // Per-session emails to the assigned rep have been replaced by the
+      // weekly-rep-digest Edge Function (sends every Monday at 9 AM ET).
 
       // Push to Salesforce if hospital is mapped
       try {
@@ -2157,11 +2355,13 @@ export default function App() {
 
   const proxyEntries = viewAsUser
     ? ((isDirector || isVP) ? regionEntries : allEntriesFull).filter(e => e.logged_by === (viewAsUser.full_name || viewAsUser.email))
-    : (isDirector || isVP)
-      ? [...entries, ...regionEntries].filter((e, i, arr) => arr.findIndex(x => x.id === e.id) === i)
-      : isKAM
-        ? kamEntries
-        : entries;
+    : isAdmin && allEntriesFull && allEntriesFull.length > 0
+      ? allEntriesFull
+      : (isDirector || isVP)
+        ? [...entries, ...regionEntries].filter((e, i, arr) => arr.findIndex(x => x.id === e.id) === i)
+        : isKAM
+          ? kamEntries
+          : entries;
 
   // Trial hospitals — excluded from Dashboard, Performers, Planner but kept in History/exports
   const trialHospitals = new Set(
@@ -2219,8 +2419,7 @@ export default function App() {
 
   // National avg is constant per metric — rendered as flat reference lines
   const nationalAvgByMetric = METRICS.reduce((acc, m) => {
-    const vals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    acc[m.label] = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+    acc[m.label] = pooledRate(allEntries, m.id);
     return acc;
   }, {});
 
@@ -2234,8 +2433,99 @@ export default function App() {
     return enriched;
   });
 
-  // Month-over-month calculation
+  // Month-over-month / period-over-period calculation.
+  // No date filter → current calendar month vs previous calendar month (original behavior).
+  // Date filter active → the selected range vs the equal-length period immediately before it,
+  // pulling the comparison period from date-unfiltered entries (same hospital/unit/rep filters).
   const momData = (() => {
+    const avg = (arr) => {
+      return pooledOverall(arr, METRICS);
+    };
+    const metricAvg = (arr, m) => {
+      return pooledRate(arr, m.id);
+    };
+    const buildResult = (curEntries, prevEntries, curLabel, prevLabel, isRange) => {
+      const thisAvg = avg(curEntries);
+      const lastAvg = avg(prevEntries);
+      const metricDeltas = METRICS.map(m => {
+        const t = metricAvg(curEntries, m);
+        const l = metricAvg(prevEntries, m);
+        return { ...m, this: t, last: l, delta: t !== null && l !== null ? t - l : null };
+      });
+      return {
+        thisMonth: curLabel,
+        lastMonth: prevLabel,
+        thisAvg, lastAvg,
+        delta: thisAvg !== null && lastAvg !== null ? thisAvg - lastAvg : null,
+        thisSessions: curEntries.length,
+        lastSessions: prevEntries.length,
+        metricDeltas,
+        hasData: curEntries.length > 0 || prevEntries.length > 0,
+        isRange,
+      };
+    };
+
+    // Date-string helpers (local-time safe; all dates are ISO YYYY-MM-DD)
+    const toDate = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
+    const toIso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    const addDays = (iso, n) => { const dt = toDate(iso); dt.setDate(dt.getDate() + n); return toIso(dt); };
+    const inRange = (e, from, to) => !!e.date && e.date >= from && e.date <= to;
+    const isWholeMonth = (from, to) => {
+      const f = toDate(from), t = toDate(to);
+      if (f.getDate() !== 1) return false;
+      if (f.getFullYear() !== t.getFullYear() || f.getMonth() !== t.getMonth()) return false;
+      return t.getDate() === new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+    };
+    const monthLabel = (iso) => toDate(iso).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    const rangeLabel = (from, to) => {
+      if (isWholeMonth(from, to)) return monthLabel(from);
+      const f = toDate(from), t = toDate(to);
+      const fStr = f.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(f.getFullYear() !== t.getFullYear() ? { year: "numeric" } : {}) });
+      const tStr = t.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+      return `${fStr} – ${tStr}`;
+    };
+
+    if (dateFrom) {
+      // ── Range mode ──
+      const effFrom = dateFrom;
+      const effTo = dateTo || toIso(new Date());
+      // Comparison entries must come from date-UNFILTERED data with the same
+      // hospital/unit/rep filters, since the prior period lies outside the range.
+      const source = multiActive
+        ? ((allEntriesFull && allEntriesFull.length > 0) ? allEntriesFull : proxyEntries)
+        : proxyEntries;
+      const selectedSet = multiActive ? new Set(hospitalMultiFilter) : null;
+      const baseEntries = source.filter(e => {
+        if (multiActive) { if (!selectedSet.has(e.hospital)) return false; }
+        else {
+          if (hospitalFilter !== "All" && e.hospital !== hospitalFilter) return false;
+          if (hospitalFilter === "All" && isTrialHospital(e.hospital)) return false;
+        }
+        if (unitFilter !== "All" && e.location !== unitFilter) return false;
+        if (repFilter !== "All" && e.logged_by !== repFilter) return false;
+        return true;
+      });
+
+      let prevFrom, prevTo;
+      if (isWholeMonth(effFrom, effTo)) {
+        // Whole calendar month selected → compare against the previous calendar month
+        const f = toDate(effFrom);
+        const pf = new Date(f.getFullYear(), f.getMonth() - 1, 1);
+        const pt = new Date(f.getFullYear(), f.getMonth(), 0);
+        prevFrom = toIso(pf); prevTo = toIso(pt);
+      } else {
+        // Equal-length period immediately before the selected range
+        const days = Math.round((toDate(effTo) - toDate(effFrom)) / 86400000) + 1;
+        prevTo = addDays(effFrom, -1);
+        prevFrom = addDays(prevTo, -(days - 1));
+      }
+
+      const curEntries = baseEntries.filter(e => inRange(e, effFrom, effTo));
+      const prevEntries = baseEntries.filter(e => inRange(e, prevFrom, prevTo));
+      return buildResult(curEntries, prevEntries, rangeLabel(effFrom, effTo), rangeLabel(prevFrom, prevTo), true);
+    }
+
+    // ── Calendar-month mode (no date filter) ──
     const now = new Date();
     const thisMonth = now.getMonth();
     const thisYear = now.getFullYear();
@@ -2253,46 +2543,15 @@ export default function App() {
       return m - 1 === lastMonth && y === lastMonthYear;
     });
 
-    const avg = (arr) => {
-      const vals = METRICS.flatMap(m => arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
-    };
-    const metricAvg = (arr, m) => {
-      const vals = arr.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
-    };
-
-    const thisAvg = avg(thisMonthEntries);
-    const lastAvg = avg(lastMonthEntries);
-    const delta = thisAvg !== null && lastAvg !== null ? thisAvg - lastAvg : null;
-
-    const metricDeltas = METRICS.map(m => ({
-      ...m,
-      this: metricAvg(thisMonthEntries, m),
-      last: metricAvg(lastMonthEntries, m),
-      delta: metricAvg(thisMonthEntries, m) !== null && metricAvg(lastMonthEntries, m) !== null
-        ? metricAvg(thisMonthEntries, m) - metricAvg(lastMonthEntries, m) : null,
-    }));
-
     const monthName = (m, y) => new Date(y, m, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
-    return {
-      thisMonth: monthName(thisMonth, thisYear),
-      lastMonth: monthName(lastMonth, lastMonthYear),
-      thisAvg, lastAvg, delta,
-      thisSessions: thisMonthEntries.length,
-      lastSessions: lastMonthEntries.length,
-      metricDeltas,
-      hasData: thisMonthEntries.length > 0 || lastMonthEntries.length > 0,
-    };
+    return buildResult(thisMonthEntries, lastMonthEntries, monthName(thisMonth, thisYear), monthName(lastMonth, lastMonthYear), false);
   })();
 
   const avgByMetric = METRICS.map(m => {
-    const vals = filteredDashboard.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-    const nationalVals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
     return {
       ...m,
-      avg: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null,
-      national: nationalVals.length ? Math.round(nationalVals.reduce((a, b) => a + b, 0) / nationalVals.length) : null,
+      avg: pooledRate(filteredDashboard, m.id),
+      national: pooledRate(allEntries, m.id),
     };
   });
 
@@ -2514,15 +2773,25 @@ export default function App() {
         const mStr = METRICS.map(m => `${m.label}: ${pct(e[`${m.id}_num`], e[`${m.id}_den`]) ?? "N/A"}%`).join(", ");
         return `Date: ${e.date} | Hospital: ${e.hospital || "N/A"} | Location: ${e.location || "N/A"} | ${mStr}${e.notes ? ` | Notes: ${e.notes}` : ""}`;
       }).join("\n");
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      // Routed through /api/ai-summary so the Anthropic key stays server-side.
+      // The prompt and model pin live in api/ai-summary.js.
+      const res = await fetch("/api/ai-summary", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-api-key": process.env.REACT_APP_ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, messages: [{ role: "user", content: `You are a clinical quality analyst reviewing wound care and pressure injury prevention compliance data. Analyze the following data and provide:\n1. Overall compliance trend\n2. Top performing and underperforming metrics\n3. Notable patterns by hospital or location\n4. 2-3 actionable recommendations\n\nData:\n${rows}\n\nUnder 250 words. Plain paragraphs only.` }] })
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows }),
       });
       const data = await res.json();
-      setSummary(data.content?.map(c => c.text || "").join("") || "Unable to generate summary.");
+      if (!res.ok || data.error) {
+        console.error("AI summary failed:", res.status, data);
+        setSummary(`Unable to generate summary — ${data.error || `HTTP ${res.status}`}`);
+      } else {
+        setSummary(data.summary || "Unable to generate summary — empty response.");
+      }
       setTimeout(() => summaryRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
-    } catch { setSummary("Error generating summary. Please check API connectivity."); }
+    } catch (err) {
+      console.error("AI summary error:", err);
+      setSummary(`Error generating summary — ${err?.message || "check API connectivity"}`);
+    }
     setSummarizing(false);
   };
 
@@ -2564,9 +2833,15 @@ export default function App() {
       setPulling(true);
       haptic("light");
       // Refetch sessions
-      const uName = user?.user_metadata?.full_name || user?.email;
-      const { data } = await supabase.from("sessions").select("*").eq("logged_by", uName).order("created_at", { ascending: true });
-      if (data) setEntries(data);
+      // Match every name this account's sessions may be stored under.
+      const uNames = [...new Set(
+        [myProfile?.full_name, user?.user_metadata?.full_name, user?.email]
+          .map(n => (n || "").trim()).filter(Boolean)
+      )];
+      const { data, error: refreshErr } = await fetchAllRows(() => supabase.from("sessions").select("*").in("logged_by", uNames).order("created_at", { ascending: true }));
+      // On a partial fetch, keep the existing full dataset rather than replacing it with a truncated one.
+      if (refreshErr) setDbError("Refresh failed partway — showing previously loaded data. Pull again or reload to retry.");
+      else if (data) setEntries(data);
       setPulling(false);
     }
     // Swipe left/right to change tab
@@ -2931,6 +3206,7 @@ export default function App() {
           </div>
           <div style={{ display: "flex", marginTop: 4 }} className="nav-tabs">
             <Tab id="log" label="LOG AUDIT" />
+            {!isClinical && <Tab id="assessment" label="ASSESSMENT" />}
             <Tab id="dashboard" label="DASHBOARD" />
             <Tab id="history" label="HISTORY" badge={entries.length > 0 ? entries.length : null} />
             {!isClinical && <Tab id="performers" label="PERFORMERS" />}
@@ -2997,8 +3273,7 @@ export default function App() {
               const thisYear = now.getFullYear();
               const lastMonth = thisMonth === 0 ? 11 : thisMonth - 1;
               const lastMonthYear = thisMonth === 0 ? thisYear - 1 : thisYear;
-              const myName = user?.user_metadata?.full_name || user?.email || "";
-              const myEntries = isKAM ? kamEntries : entries.filter(e => e.logged_by === myName);
+              const myEntries = isKAM ? kamEntries : entries.filter(isMySession);
               const thisMonthSessions = myEntries.filter(e => {
                 if (!e.date) return false;
                 const [y, m] = e.date.split("-").map(Number);
@@ -3013,8 +3288,7 @@ export default function App() {
               const delta = thisMonthSessions.length - lastMonthSessions.length;
               const monthName = now.toLocaleString("en-US", { month: "long" });
               const avgCompliance = (() => {
-                const vals = METRICS.flatMap(m => thisMonthSessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                return pooledOverall(thisMonthSessions, METRICS);
               })();
               return (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 24 }}>
@@ -3064,7 +3338,7 @@ export default function App() {
                   </div>
                 </>
               ) : (
-                <HospitalInput value={form.hospital} onChange={val => { setForm(f => ({ ...f, hospital: val, location: "", protocol_for_use: "" })); setAuditHeelBoots(false); setAuditTurnClock(false); }} hospitals={isKAM ? kamAccounts : hospitals} entries={isKAM ? kamEntries : entries} />
+                <HospitalInput value={form.hospital} onChange={val => { setForm(f => ({ ...f, hospital: val, location: "", protocol_for_use: "" })); setAuditHeelBoots(false); setAuditTurnClock(false); setAuditAirSupplyConnected(false); }} hospitals={isKAM ? kamAccounts : hospitals} entries={isKAM ? kamEntries : entries} />
               )}
             </div>
             <div style={{ marginBottom: 16 }}>
@@ -3124,10 +3398,24 @@ export default function App() {
                       </div>
                     </label>
                   </div>
+                  {isKaiserSouthSac(form.hospital) && (
+                    <div style={{ background: auditAirSupplyConnected ? C.amberLight : C.surfaceAlt, border: `1px solid ${auditAirSupplyConnected ? C.amber : C.border}`, borderRadius: 10, padding: "12px 16px" }}>
+                      <label style={{ display: "flex", alignItems: "flex-start", gap: 12, cursor: "pointer" }}>
+                        <div style={{ marginTop: 2, flexShrink: 0 }}>
+                          <input type="checkbox" checked={auditAirSupplyConnected} onChange={e => setAuditAirSupplyConnected(e.target.checked)}
+                            style={{ width: 18, height: 18, accentColor: C.amber, cursor: "pointer" }} />
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, color: auditAirSupplyConnected ? C.amber : C.inkLight, letterSpacing: "0.06em", marginBottom: 3 }}>🔌  AUDIT AIR SUPPLY CONNECTED</div>
+                          <div style={{ fontSize: 13, color: C.inkMid, lineHeight: 1.5 }}>Check this box to include the <strong>Air Supply Connected</strong> compliance metric for this session. <span style={{ color: C.inkLight }}>(Kaiser South Sacramento)</span></div>
+                        </div>
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
               {inputMode === "simple" ? (
-                getMetrics(form.hospital).filter(m => (m.id !== "heel_boots" || auditHeelBoots) && (m.id !== "turn_clock" || auditTurnClock)).map(m => <MetricInput key={m.id} metric={m} num={form[`${m.id}_num`]} den={form[`${m.id}_den`]} onChange={(field, val) => updateMetric(m.id, field, val)} />)
+                getMetrics(form.hospital).filter(m => (m.id !== "heel_boots" || auditHeelBoots) && (m.id !== "turn_clock" || auditTurnClock) && (m.id !== "air_supply_connected" || auditAirSupplyConnected)).map(m => <MetricInput key={m.id} metric={m} num={form[`${m.id}_num`]} den={form[`${m.id}_den`]} onChange={(field, val) => updateMetric(m.id, field, val)} />)
               ) : (
                 <>
                   {/* Bed count input */}
@@ -3176,7 +3464,7 @@ export default function App() {
                       </div>
                       {bedCount > 0 && bedGrid.length > 0 && (
                         <BedGrid
-                          metrics={getMetrics(form.hospital).filter(m => (m.id !== "heel_boots" || auditHeelBoots) && (m.id !== "turn_clock" || auditTurnClock))}
+                          metrics={getMetrics(form.hospital).filter(m => (m.id !== "heel_boots" || auditHeelBoots) && (m.id !== "turn_clock" || auditTurnClock) && (m.id !== "air_supply_connected" || auditAirSupplyConnected))}
                           hospital={form.hospital}
                           beds={bedGrid}
                           onChange={setBedGrid}
@@ -3264,6 +3552,18 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ── ASSESSMENT ── */}
+        {tab === "assessment" && (
+          <AssessmentTab
+            C={C}
+            userName={userName}
+            hospitals={isKAM ? kamAccounts : hospitals}
+            entries={isKAM ? kamEntries : entries}
+            HospitalInput={HospitalInput}
+            UnitInput={UnitInput}
+          />
+        )}
 
       {/* ── DASHBOARD ── */}
         {tab === "dashboard" && (
@@ -3376,13 +3676,11 @@ export default function App() {
                 </div>
                 {/* ── Last Session Card ── */}
                 {(() => {
-                  const myName = user?.user_metadata?.full_name || user?.email || "";
-                  const mySessions = (isDirector || isVP) ? proxyEntries : proxyEntries.filter(e => e.logged_by === myName);
+                  const mySessions = (isDirector || isVP) ? proxyEntries : proxyEntries.filter(isMySession);
                   const last = [...mySessions].sort((a, b) => (b.created_at || b.date || "").localeCompare(a.created_at || a.date || ""))[0];
                   if (!last) return null;
                   const metrics = getMetrics(last.hospital);
-                  const vals = metrics.map(m => pct(last[`${m.id}_num`], last[`${m.id}_den`])).filter(v => v !== null);
-                  const overall = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                  const overall = pooledOverall([last], metrics);
                   const days = last.date ? Math.floor((new Date() - (() => { const [y,m,d] = last.date.split("-").map(Number); return new Date(y,m-1,d); })()) / 86400000) : null;
                   const daysLabel = days === null ? "" : days === 0 ? "today" : days === 1 ? "yesterday" : `${days}d ago`;
                   const metricRows = metrics.slice(0, 4).map(m => ({ label: m.label, val: pct(last[`${m.id}_num`], last[`${m.id}_den`]) }));
@@ -3429,8 +3727,7 @@ export default function App() {
                 })()}
                 {/* ── Getting Started Checklist ── */}
                 {showChecklist && !isAdmin && !isDirector && !isVP && (() => {
-                  const myName = user?.user_metadata?.full_name || user?.email || "";
-                  const mySessions = entries.filter(e => e.logged_by === myName && e.hospital !== "Practice Hospital");
+                  const mySessions = entries.filter(e => isMySession(e) && e.hospital !== "Practice Hospital");
                   const hasLoggedSession = mySessions.length > 0;
                   const hasAddedHospital = mySessions.some(e => e.hospital);
                   const hasUsedPerBed = mySessions.some(e => e.bed_data && e.bed_data.length > 0);
@@ -3491,8 +3788,7 @@ export default function App() {
                   const ytdEntries = filteredDashboard.filter(e => e.date >= jan1);
                   if (ytdEntries.length === 0) return null;
                   const ytdHospitals = new Set(ytdEntries.map(e => e.hospital).filter(Boolean)).size;
-                  const ytdVals = METRICS.flatMap(m => ytdEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                  const ytdAvg = ytdVals.length ? Math.round(ytdVals.reduce((a, b) => a + b, 0) / ytdVals.length) : null;
+                  const ytdAvg = pooledOverall(ytdEntries, METRICS);
                   const ytdBeds = ytdEntries.reduce((sum, e) => {
                     if (e.bed_data && e.bed_data.length > 0) return sum + e.bed_data.length;
                     return sum + (parseInt(e.matt_applied_den) || 0);
@@ -3586,7 +3882,7 @@ export default function App() {
                   <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: "24px", marginBottom: 20 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20, flexWrap: "wrap", gap: 12 }}>
                       <div>
-                        <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>MONTH-OVER-MONTH</div>
+                        <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>{momData.isRange ? "PERIOD-OVER-PERIOD" : "MONTH-OVER-MONTH"}</div>
                         <div style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 20, fontWeight: 400 }}>
                           {momData.thisMonth} vs {momData.lastMonth}
                         </div>
@@ -3709,7 +4005,7 @@ export default function App() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 24, flexWrap: "wrap", gap: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <h1 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 26, fontWeight: 400 }}>Session History</h1>
-                {!isClinical && <button onClick={() => setShowUnitManager(true)} style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 6, padding: "5px 12px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkMid, cursor: "pointer", letterSpacing: "0.05em" }}>MANAGE UNITS</button>}
+                <button onClick={() => setShowUnitManager(true)} style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 6, padding: "5px 12px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkMid, cursor: "pointer", letterSpacing: "0.05em" }}>MANAGE UNITS</button>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-end" }}>
                 {isClinical
@@ -4006,14 +4302,13 @@ export default function App() {
                 hospitalMap[e.hospital].push(e);
               });
               const hospitalRankings = Object.entries(hospitalMap).map(([hospital, sessions]) => {
-                const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                const avg = pooledOverall(sessions, METRICS);
                 // Trend: compare last 3 sessions vs previous 3
                 const sorted = [...sessions].sort((a, b) => (a.created_at || a.date) > (b.created_at || b.date) ? 1 : -1);
                 const recent = sorted.slice(-3);
                 const previous = sorted.slice(-6, -3);
-                const recentAvg = recent.length ? Math.round(METRICS.flatMap(m => recent.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).reduce((a, b) => a + b, 0) / METRICS.flatMap(m => recent.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).length) : null;
-                const prevAvg = previous.length ? Math.round(METRICS.flatMap(m => previous.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).reduce((a, b) => a + b, 0) / METRICS.flatMap(m => previous.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null)).length) : null;
+                const recentAvg = recent.length ? pooledOverall(recent, METRICS) : null;
+                const prevAvg = previous.length ? pooledOverall(previous, METRICS) : null;
                 const trend = (recentAvg !== null && prevAvg !== null) ? recentAvg - prevAvg : null;
                 return { name: hospital, avg, sessions: sessions.length, trend };
               }).filter(h => h.avg !== null).sort((a, b) => b.avg - a.avg);
@@ -4027,8 +4322,7 @@ export default function App() {
                 locationMap[key].push(e);
               });
               const locationRankings = Object.entries(locationMap).map(([location, sessions]) => {
-                const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                const avg = pooledOverall(sessions, METRICS);
                 const sorted = [...sessions].sort((a, b) => (a.created_at || a.date) > (b.created_at || b.date) ? 1 : -1);
                 const recent = sorted.slice(-3);
                 const previous = sorted.slice(-6, -3);
@@ -4180,9 +4474,8 @@ export default function App() {
         {tab === "planner" && (() => {
           const perfEntries = ((isDirector || isVP) ? [...entries, ...regionEntries].filter((e, i, arr) => arr.findIndex(x => x.id === e.id) === i) : isKAM ? kamEntries : entries)
             .filter(e => (isDirector || isVP) && repFilter !== "All" ? e.logged_by === repFilter : true);
-          const myName = user?.user_metadata?.full_name || user?.email || "";
           // KAM sees all sessions at their accounts; reps see only their own; directors/VPs see all region
-          const relevantEntries = (isDirector || isVP) || isKAM ? perfEntries : perfEntries.filter(e => e.logged_by === myName);
+          const relevantEntries = (isDirector || isVP) || isKAM ? perfEntries : perfEntries.filter(isMySession);
           const today = new Date();
 
           const hospitalData = hospitals.filter(h => !isTrialHospital(h)).map(hospital => {
@@ -4191,8 +4484,7 @@ export default function App() {
             const lastSession = sorted[0];
             const days = lastSession ? Math.floor((today - (() => { const [y,m,d] = lastSession.date.split("-").map(Number); return new Date(y,m-1,d); })()) / 86400000) : null;
             const avgCompliance = (() => {
-              const vals = METRICS.flatMap(m => sessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-              return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+              return pooledOverall(sessions, METRICS);
             })();
             return { hospital, days, lastDate: lastSession?.date || null, avgCompliance, sessionCount: sessions.length };
           }).sort((a, b) => {
@@ -4292,14 +4584,20 @@ export default function App() {
             <div style={{ marginBottom: 24 }}>
               <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.primary, letterSpacing: "0.12em", marginBottom: 4 }}>{(isVP || isAdmin) ? "ALL REGIONS" : "MY REGION"}</div>
               <h1 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 26, fontWeight: 400, marginBottom: 4 }}>{(isVP || isAdmin) ? "All Regions" : (myRegion || "Region")}</h1>
-              <p style={{ color: C.inkMid, fontSize: 13 }}>{(isAdmin ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director') : regionReps).length} rep{regionReps.length !== 1 ? "s" : ""} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
+              <p style={{ color: C.inkMid, fontSize: 13 }}>{(() => {
+                const list = isAdmin
+                  ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical')
+                  : regionReps;
+                const n = new Set(list.map(p => normPerson(p.full_name || p.email)).filter(Boolean)).size;
+                return `${n} rep${n !== 1 ? "s" : ""}`;
+              })()} · {(isAdmin ? allEntriesFull : regionEntries).length} sessions logged</p>
             </div>
 
             {regionLoading && !isAdmin ? (
               <div style={{ fontSize: 13, color: C.inkLight, padding: "40px 0", textAlign: "center" }}>Loading region data...</div>
             ) : (() => {
               const tabReps = isAdmin
-                ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.is_active !== false)
+                ? userProfiles.filter(p => !ADMIN_EMAILS.includes(p.email) && p.role !== 'vp' && p.role !== 'director' && p.role !== 'clinical' && p.is_active !== false)
                 : regionReps;
               const tabEntries = isAdmin ? allEntriesFull : regionEntries;
               if (tabReps.length === 0) return (
@@ -4336,13 +4634,31 @@ export default function App() {
                     return sum + (parseInt(e.matt_applied_den) || 0);
                   }, 0);
 
-                  const chartData = tabReps.map(rep => {
+                  // Collapse duplicate user_profiles rows into one entry per person.
+                  // Session matching is case-insensitive, so two profile rows differing
+                  // only in case would each claim the SAME sessions and double-count.
+                  const repMap = new Map();
+                  tabReps.forEach(rep => {
                     const name = rep.full_name || rep.email;
-                    const repSessions = filterByPeriod(tabEntries.filter(e => e.logged_by?.toLowerCase() === name?.toLowerCase()));
-                    const parts = name.split(" ").filter(Boolean);
+                    const key = normPerson(name);
+                    if (!key) return;
+                    if (!repMap.has(key)) repMap.set(key, name);
+                  });
+
+                  let chartData = [...repMap.entries()].map(([key, name]) => {
+                    const repSessions = filterByPeriod(tabEntries.filter(e => normPerson(e.logged_by) === key));
+                    const parts = name.trim().split(" ").filter(Boolean);
                     const shortName = parts.length >= 2 ? `${parts[0]} ${parts[parts.length - 1][0]}.` : parts[0] || name;
-                    return { name: shortName, fullName: name, sessions: repSessions.length, beds: bedsAudited(repSessions) };
-                  }).sort((a, b) => b[chartMode] - a[chartMode]);
+                    return { key, name: shortName, fullName: name, sessions: repSessions.length, beds: bedsAudited(repSessions) };
+                  });
+
+                  // Two different people can share a "First L." short name — show the
+                  // full name for any that collide so the chart stays readable.
+                  const shortCounts = {};
+                  chartData.forEach(d => { shortCounts[d.name] = (shortCounts[d.name] || 0) + 1; });
+                  chartData = chartData
+                    .map(d => (shortCounts[d.name] > 1 ? { ...d, name: d.fullName } : d))
+                    .sort((a, b) => b[chartMode] - a[chartMode]);
 
                   const maxVal = Math.max(...chartData.map(d => d[chartMode]), 1);
 
@@ -4373,8 +4689,8 @@ export default function App() {
                           const val = d[chartMode];
                           const barPct = maxVal > 0 ? (val / maxVal) * 100 : 0;
                           return (
-                            <div key={d.fullName} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                              <div style={{ width: 90, fontSize: 11, color: C.inkLight, textAlign: "right", flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={d.fullName}>{d.name}</div>
+                            <div key={d.key} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                              <div style={{ width: 112, fontSize: 11, color: C.inkLight, textAlign: "right", flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={d.fullName}>{d.name}</div>
                               <div style={{ flex: 1, height: 28, background: C.bg, borderRadius: 4, overflow: "hidden", position: "relative" }}>
                                 <div style={{ height: "100%", width: `${barPct}%`, background: C.primary, borderRadius: 4, transition: "width 0.5s ease", minWidth: val > 0 ? 4 : 0 }} />
                               </div>
@@ -4399,8 +4715,7 @@ export default function App() {
                 {/* ── Regional Aggregated Metrics ── */}
                 {tabEntries.length > 0 && (() => {
                   const regionAvgByMetric = METRICS.map(m => {
-                    const vals = tabEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-                    const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                    const avg = pooledRate(tabEntries, m.id);
                     return { ...m, avg };
                   });
                   return (
@@ -4449,8 +4764,7 @@ export default function App() {
                     hospMap[e.hospital].push(e);
                   });
                   const rankings = Object.entries(hospMap).map(([hosp, sess]) => {
-                    const vals = METRICS.flatMap(m => sess.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
-                    const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+                    const avg = pooledOverall(sess, METRICS);
                     return { name: hosp, avg, sessions: sess.length };
                   }).filter(h => h.avg !== null).sort((a, b) => b.avg - a.avg);
                   if (rankings.length === 0) return null;
@@ -4850,9 +5164,76 @@ export default function App() {
 
                 {/* Per-user breakdown */}
                 <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: "24px" }}>
-                  <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 16 }}>ALL USERS</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    {userProfiles.map(profile => {
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
+                    <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em" }}>
+                      ALL USERS
+                      {userSearch.trim() && (() => {
+                        const q = userSearch.trim().toLowerCase();
+                        const matches = userProfiles.filter(p =>
+                          (p.full_name || "").toLowerCase().includes(q) ||
+                          (p.email || "").toLowerCase().includes(q) ||
+                          (p.region || "").toLowerCase().includes(q) ||
+                          (p.role || "").toLowerCase().includes(q)
+                        ).length;
+                        return <span style={{ color: C.inkMid, marginLeft: 8 }}>· {matches} of {userProfiles.length}</span>;
+                      })()}
+                    </div>
+                    <div style={{ position: "relative", minWidth: 240 }}>
+                      <input
+                        type="text"
+                        placeholder="Search name, email, region, role..."
+                        value={userSearch}
+                        onChange={e => setUserSearch(e.target.value)}
+                        style={{ width: "100%", padding: "7px 28px 7px 12px", border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, background: C.bg, color: C.ink, outline: "none", fontFamily: "inherit" }}
+                        onFocus={e => e.target.style.borderColor = C.primary}
+                        onBlur={e => e.target.style.borderColor = C.border}
+                      />
+                      {userSearch && (
+                        <button onClick={() => setUserSearch("")} title="Clear"
+                          style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: C.inkLight, cursor: "pointer", fontSize: 14, padding: "0 6px", lineHeight: 1 }}>×</button>
+                      )}
+                    </div>
+                  </div>
+                  {(() => {
+                    // Group definitions in display order: Rep > KAM > Clinical > Director > VP > Admin.
+                    // Admins are detected by email (ADMIN_EMAILS), others by role field.
+                    // The final UNCATEGORIZED group catches anyone with no role assigned or a role
+                    // outside the recognized list — surfaces data-quality issues for admins to fix.
+                    const KNOWN_ROLES = new Set(["rep", "kam", "clinical", "director", "vp"]);
+                    const GROUPS = [
+                      { key: "rep",          label: "SALES REPS",     match: (p) => !ADMIN_EMAILS.includes(p.email) && p.role === "rep" },
+                      { key: "kam",          label: "KAMs",           match: (p) => !ADMIN_EMAILS.includes(p.email) && p.role === "kam" },
+                      { key: "clinical",     label: "CLINICAL USERS", match: (p) => !ADMIN_EMAILS.includes(p.email) && p.role === "clinical" },
+                      { key: "director",     label: "DIRECTORS",      match: (p) => !ADMIN_EMAILS.includes(p.email) && p.role === "director" },
+                      { key: "vp",           label: "VPs",            match: (p) => !ADMIN_EMAILS.includes(p.email) && p.role === "vp" },
+                      { key: "admin",        label: "ADMINS",         match: (p) => ADMIN_EMAILS.includes(p.email) },
+                      { key: "uncategorized", label: "UNCATEGORIZED · NEEDS ROLE", match: (p) => !ADMIN_EMAILS.includes(p.email) && !KNOWN_ROLES.has(p.role) },
+                    ];
+                    const matchesSearch = (profile) => {
+                      const q = userSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (profile.full_name || "").toLowerCase().includes(q)
+                          || (profile.email || "").toLowerCase().includes(q)
+                          || (profile.region || "").toLowerCase().includes(q)
+                          || (profile.role || "").toLowerCase().includes(q);
+                    };
+                    // First pass: assign each profile to the first matching group so it appears once.
+                    const grouped = Object.fromEntries(GROUPS.map(g => [g.key, []]));
+                    userProfiles.filter(matchesSearch).forEach(p => {
+                      const g = GROUPS.find(g => g.match(p));
+                      if (g) grouped[g.key].push(p);
+                    });
+                    return GROUPS.map(g => {
+                      const groupProfiles = grouped[g.key];
+                      if (groupProfiles.length === 0) return null;
+                      const isUncat = g.key === "uncategorized";
+                      return (
+                        <div key={g.key} style={{ marginBottom: 18, ...(isUncat ? { background: C.amberLight + "55", border: `1px solid ${C.amber}33`, borderRadius: 8, padding: "12px 14px" } : {}) }}>
+                          <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, color: isUncat ? C.amber : C.inkLight, letterSpacing: "0.1em", marginBottom: 10, paddingBottom: 6, borderBottom: `1px solid ${isUncat ? C.amber + "33" : C.border}`, fontWeight: isUncat ? 700 : 400 }}>
+                            {g.label} <span style={{ color: isUncat ? C.amber : C.inkFaint, opacity: isUncat ? 0.8 : 1 }}>· {groupProfiles.length}</span>
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                            {groupProfiles.map(profile => {
                       const userSessions = allEntriesFull.filter(e => e.logged_by === profile.full_name || e.logged_by === profile.email);
                       const overallVals = METRICS.flatMap(m => userSessions.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null));
                       const overall = overallVals.length ? Math.round(overallVals.reduce((a,b)=>a+b,0)/overallVals.length) : null;
@@ -4988,14 +5369,21 @@ export default function App() {
                                   {isActive ? "DEACTIVATE" : "REACTIVATE"}
                                 </button>
                                 <button onClick={async () => {
-                                    if (!window.confirm(`Send password reset email to ${profile.email}?`)) return;
-                                    const { error } = await supabase.auth.resetPasswordForEmail(profile.email);
-                                    if (error) { alert("Failed: " + error.message); return; }
-                                    await logAudit("PASSWORD_RESET_SENT", { email: profile.email }, profile.email);
-                                    alert(`Password reset email sent to ${profile.email}`);
+                                    // This used to call resetPasswordForEmail(), which sends a
+                                    // LINK. Hospital email scanners (Avanan, Defender Safe Links,
+                                    // Mimecast) pre-fetch that link and consume the token before
+                                    // the user ever clicks — the exact failure that forced the
+                                    // move to OTP codes for self-service reset. There is no
+                                    // admin-initiated equivalent: the code has to be requested
+                                    // from the device that enters it, so the only working path is
+                                    // for the user to self-serve. Log the request and hand the
+                                    // admin the instructions to pass on.
+                                    if (!window.confirm(`Log a password reset request for ${profile.email}?\n\nAdmins can no longer send reset emails directly — reset links are consumed by hospital email scanners before the user can click them. The user must reset from the login screen instead.`)) return;
+                                    await logAudit("PASSWORD_RESET_REQUESTED", { email: profile.email }, profile.email);
+                                    alert(`Logged. Tell ${profile.full_name || profile.email} to:\n\n1. Open CareTrack and tap FORGOT PASSWORD\n2. Enter ${profile.email}\n3. Check email for a verification code\n4. Enter the code, then set a new password\n\nThe code expires after one hour and only works once. If they request more than one, they must use the newest email.`);
                                   }}
                                   style={{ background: C.primaryLight, border: `1px solid ${C.primary}33`, borderRadius: 6, padding: "4px 12px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.primary, cursor: "pointer", whiteSpace: "nowrap" }}>
-                                  RESET PASSWORD
+                                  RESET HELP
                                 </button>
                                 <button onClick={() => { setViewAsUser({ email: profile.email, full_name: profile.full_name }); setTab("dashboard"); }}
                                   style={{ background: C.surfaceAlt, border: `1px solid ${C.border}`, borderRadius: 6, padding: "4px 12px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkMid, cursor: "pointer", whiteSpace: "nowrap" }}>
@@ -5112,8 +5500,16 @@ export default function App() {
                         </div>
                       );
                     })}
-                    {userProfiles.length === 0 && <div style={{ fontSize: 13, color: C.inkLight, padding: "20px 0" }}>No users registered yet.</div>}
-                  </div>
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
+                  {userProfiles.length === 0 && <div style={{ fontSize: 13, color: C.inkLight, padding: "20px 0" }}>No users registered yet.</div>}
+                  {userProfiles.length > 0 && userSearch.trim() && userProfiles.filter(p => {
+                    const q = userSearch.trim().toLowerCase();
+                    return (p.full_name || "").toLowerCase().includes(q) || (p.email || "").toLowerCase().includes(q) || (p.region || "").toLowerCase().includes(q) || (p.role || "").toLowerCase().includes(q);
+                  }).length === 0 && <div style={{ fontSize: 13, color: C.inkLight, padding: "20px 0", textAlign: "center" }}>No users match "{userSearch}"</div>}
                 </div>
               </div>
             )}
@@ -5275,6 +5671,10 @@ export default function App() {
                                   style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 6, padding: "5px 10px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.primary, cursor: resendingId === inv.id ? "wait" : "pointer", letterSpacing: "0.05em", opacity: resendingId === inv.id ? 0.6 : 1 }}>
                                   {resendingId === inv.id ? "SENDING..." : "RESEND"}
                                 </button>
+                                <button onClick={() => handleCancelInvite(inv)}
+                                  style={{ background: "none", border: `1px solid ${C.red}33`, borderRadius: 6, padding: "5px 10px", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.red, cursor: "pointer", letterSpacing: "0.05em" }}>
+                                  CANCEL
+                                </button>
                               </div>
                             )}
                             {status === "used" && editingRepInviteId !== inv.id && (
@@ -5420,11 +5820,23 @@ export default function App() {
                 {/* Duplicate Hospital Detection */}
                 {(() => {
                   const allHospitals = [...new Set(allEntriesFull.map(e => e.hospital).filter(Boolean))].sort();
-                  // Simple similarity: normalize names and find pairs with high overlap
+                  // Token-overlap similarity, ignoring boilerplate. Words like
+                  // "medical center hospital" appear in nearly every name and
+                  // made distinct facilities (e.g. two different Banner
+                  // hospitals) score as matches. Stripping them means the score
+                  // reflects the DISTINCTIVE part of the name.
+                  const STOP = new Set(["medical","center","centre","hospital",
+                    "regional","health","healthcare","system","the","of","and",
+                    "saint","st","memorial","community","university","clinic",
+                    "campus","east","west","north","south","main"]);
                   const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
                   const tokenize = (s: string) => new Set(normalize(s).split(" ").filter(w => w.length > 2));
+                  const distinctive = (s: string) => new Set([...tokenize(s)].filter(w => !STOP.has(w)));
                   const similarity = (a: string, b: string) => {
-                    const ta = tokenize(a), tb = tokenize(b);
+                    // Compare on distinctive words; fall back to full tokens if a
+                    // name is ENTIRELY boilerplate (rare, but avoids div-by-zero).
+                    let ta = distinctive(a), tb = distinctive(b);
+                    if (!ta.size || !tb.size) { ta = tokenize(a); tb = tokenize(b); }
                     const intersection = [...ta].filter(w => tb.has(w)).length;
                     const union = new Set([...ta, ...tb]).size;
                     return union > 0 ? intersection / union : 0;
@@ -5434,7 +5846,7 @@ export default function App() {
                     for (let j = i + 1; j < allHospitals.length; j++) {
                       const score = similarity(allHospitals[i], allHospitals[j]);
                       const key = [allHospitals[i], allHospitals[j]].sort().join("|");
-                      if (score >= 0.5 && !dismissedDuplicates.includes(key)) pairs.push({ a: allHospitals[i], b: allHospitals[j], score });
+                      if (score >= 0.85 && !dismissedDuplicates.includes(key)) pairs.push({ a: allHospitals[i], b: allHospitals[j], score });
                     }
                   }
                   if (pairs.length === 0) return null;
@@ -5841,7 +6253,7 @@ export default function App() {
                     <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>AUTO REPORTS</div>
                     <p style={{ fontSize: 13, color: C.inkMid, margin: 0 }}>Schedule compliance PDFs to be emailed automatically to external recipients.</p>
                   </div>
-                  <button onClick={() => { setScheduleForm({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", period: "30d" }); setEditingScheduleId(null); setShowNewSchedule(true); }}
+                  <button onClick={() => { setScheduleForm({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] }); setEditingScheduleId(null); setShowNewSchedule(true); }}
                     style={{ background: C.primary, border: "none", borderRadius: 8, padding: "10px 18px", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: "white", cursor: "pointer", letterSpacing: "0.05em", flexShrink: 0 }}>
                     + NEW REPORT
                   </button>
@@ -5891,11 +6303,12 @@ export default function App() {
                     </div>
 
                     {/* Frequency + Period row */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
                       <div>
                         <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>FREQUENCY</label>
                         <select value={scheduleForm.frequency} onChange={e => setScheduleForm(f => ({ ...f, frequency: e.target.value }))}
                           style={{ width: "100%", background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, color: C.ink, outline: "none" }}>
+                          <option value="daily">Daily</option>
                           <option value="weekly">Weekly</option>
                           <option value="monthly">Monthly</option>
                         </select>
@@ -5919,15 +6332,67 @@ export default function App() {
                         </div>
                       )}
                       <div>
+                        <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>SEND HOUR (ET)</label>
+                        <select value={scheduleForm.sendHour} onChange={e => setScheduleForm(f => ({ ...f, sendHour: e.target.value }))}
+                          style={{ width: "100%", background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, color: C.ink, outline: "none" }}>
+                          {Array.from({ length: 24 }).map((_, h) => {
+                            const ampm = h === 0 ? "12 AM" : h < 12 ? `${h} AM` : h === 12 ? "12 PM" : `${h-12} PM`;
+                            return <option key={h} value={String(h)}>{ampm}</option>;
+                          })}
+                        </select>
+                      </div>
+                      <div>
                         <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>REPORT PERIOD</label>
                         <select value={scheduleForm.period} onChange={e => setScheduleForm(f => ({ ...f, period: e.target.value }))}
-                          style={{ width: "100%", background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, color: C.ink, outline: "none" }}>
+                          style={{ width: "100%", background: C.surface, border: `1px solid ${C.border}`, padding: "8px 12px", borderRadius: 8, fontSize: 12, color: C.ink, outline: "none" }}>
                           <option value="7d">Last 7 days</option>
                           <option value="30d">Last 30 days</option>
                           <option value="mtd">Month to date</option>
                           <option value="all">All time</option>
                         </select>
                       </div>
+                    </div>
+
+                    {/* Metrics to include in PDF */}
+                    <div style={{ marginBottom: 20 }}>
+                      <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 8 }}>
+                        METRICS TO INCLUDE ({(scheduleForm.metrics || []).length} of 7)
+                      </label>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8, padding: "12px 14px", background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8 }}>
+                        {[
+                          { id: "matt_applied",     label: "Matt Applied" },
+                          { id: "wedges_applied",   label: "Wedges Applied" },
+                          { id: "turning_criteria", label: "Turning & Repositioning" },
+                          { id: "matt_proper",      label: "Matt Applied Properly" },
+                          { id: "wedges_in_room",   label: "Wedges in Room" },
+                          { id: "wedge_offload",    label: "Proper Wedge Offloading" },
+                          { id: "air_supply",       label: "Air Supply in Room" },
+                        ].map(m => {
+                          const checked = (scheduleForm.metrics || []).includes(m.id);
+                          return (
+                            <label key={m.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.ink, cursor: "pointer", userSelect: "none" }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setScheduleForm(f => {
+                                    const cur = f.metrics || [];
+                                    const next = cur.includes(m.id) ? cur.filter(x => x !== m.id) : [...cur, m.id];
+                                    return { ...f, metrics: next };
+                                  });
+                                }}
+                                style={{ accentColor: C.primary, cursor: "pointer" }}
+                              />
+                              {m.label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      {(scheduleForm.metrics || []).length === 0 && (
+                        <div style={{ fontSize: 11, color: C.amber || "#8a6a2a", marginTop: 6 }}>
+                          Select at least one metric, or all metrics will be included by default.
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
@@ -5944,7 +6409,9 @@ export default function App() {
                           frequency: scheduleForm.frequency,
                           day_of_month: scheduleForm.frequency === "monthly" ? parseInt(scheduleForm.dayOfMonth) : null,
                           day_of_week: scheduleForm.frequency === "weekly" ? parseInt(scheduleForm.dayOfWeek) : null,
+                          send_hour: parseInt(scheduleForm.sendHour) || 9,
                           period: scheduleForm.period,
+                          metrics: scheduleForm.metrics && scheduleForm.metrics.length > 0 ? scheduleForm.metrics : null,
                         };
                         if (editingScheduleId) {
                           const { data, error } = await supabase.from("report_schedules").update(payload).eq("id", editingScheduleId).select().single();
@@ -5986,9 +6453,13 @@ export default function App() {
                 )}
 
                 {reportSchedules.map(sched => {
-                  const freqLabel = sched.frequency === "weekly"
-                    ? `Weekly · ${["","Mon","Tue","Wed","Thu","Fri"][sched.day_of_week] || ""}`
-                    : `Monthly · ${sched.day_of_month}${sched.day_of_month===1?"st":sched.day_of_month===2?"nd":sched.day_of_month===3?"rd":"th"}`;
+                  const sendHour = sched.send_hour ?? 9;
+                  const hourLabel = sendHour === 0 ? "12 AM" : sendHour < 12 ? `${sendHour} AM` : sendHour === 12 ? "12 PM" : `${sendHour-12} PM`;
+                  const freqLabel = sched.frequency === "daily"
+                    ? `Daily · ${hourLabel} ET`
+                    : sched.frequency === "weekly"
+                      ? `Weekly · ${["","Mon","Tue","Wed","Thu","Fri"][sched.day_of_week] || ""} · ${hourLabel} ET`
+                      : `Monthly · ${sched.day_of_month}${sched.day_of_month===1?"st":sched.day_of_month===2?"nd":sched.day_of_month===3?"rd":"th"} · ${hourLabel} ET`;
                   const periodLabel = { "7d":"Last 7 days","30d":"Last 30 days","mtd":"Month to date","all":"All time" }[sched.period] || sched.period;
                   const lastSent = sched.last_sent ? new Date(sched.last_sent).toLocaleDateString("en-US", { month:"short", day:"numeric", year:"numeric" }) : "Never sent";
 
@@ -6022,7 +6493,9 @@ export default function App() {
                               frequency: sched.frequency || "monthly",
                               dayOfMonth: sched.day_of_month?.toString() || "1",
                               dayOfWeek: sched.day_of_week?.toString() || "1",
+                              sendHour: sched.send_hour != null ? String(sched.send_hour) : "9",
                               period: sched.period || "30d",
+                              metrics: sched.metrics || ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"],
                             });
                             setEditingScheduleId(sched.id);
                             setShowNewSchedule(true);
@@ -6286,8 +6759,9 @@ export default function App() {
                     const metricTotals = {};
                     METRICS.forEach(m => {
                       const active = practiceBedGrid.filter(b => !b.na && !b[`${m.id}_na`]);
-                      metricTotals[`${m.id}_den`] = active.reduce((s, b) => s + (parseInt(b[`${m.id}_q`]) || 0), 0) || null;
-                      metricTotals[`${m.id}_num`] = active.reduce((s, b) => s + (parseInt(b[`${m.id}_a`]) || 0), 0) || null;
+                      // Denominator = all eligible beds (untouched counts as NO).
+                      metricTotals[`${m.id}_den`] = active.length || null;
+                      metricTotals[`${m.id}_num`] = active.reduce((s, b) => s + (b[`${m.id}_a`] === "1" || b[`${m.id}_a`] === 1 ? 1 : 0), 0) || null;
                     });
                     setPracticeError(null); setPracticeSaving(true);
                     const { data, error } = await supabase.from("sessions").insert([{
@@ -6342,7 +6816,67 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "3.3", date: "April 2026", badge: "LATEST", items: [
+              { version: "4.2", date: "August 2026", badge: "LATEST", items: [
+                "Password reset accepts your code again — the app was binding each emailed code to the one browser that requested it, so a code requested on your phone and typed on your laptop was rejected as invalid, as was any code entered after your phone had cleared the app's stored data; codes now work from any device [Critical]",
+                "Verification codes no longer rejected for users who never confirmed their email address — the app checked the code against only one of the four forms Supabase can issue it in, and the mismatch produced the same error as a wrong code, so the code looked invalid when it was correct [Critical]",
+                "Reset errors now say what actually went wrong — a rejected code, an expired code and a rate limit all showed the same raw message, so there was no way to tell whether to retry, wait, or request a new code",
+                "Resend now sends a new code without leaving the code screen — it previously sent you back a step, and users returning to their inbox often picked up the older email, whose code had already been invalidated by the new request",
+                "Admin password reset replaced with reset instructions — the admin button sent a reset link, and hospital email scanners open those links automatically and burn the token before the user can use it, so it had stopped working; it now logs the request and shows the steps to pass on to the user",
+              ]},
+              { version: "4.1", date: "August 2026", badge: null, items: [
+                "AI Summary works again — the dashboard's AI Clinical Analysis had been failing silently since mid-June because it was still calling an Anthropic model that was retired on 15 June 2026; every request came back rejected and the panel simply read \"Unable to generate summary\" [Critical]",
+                "AI Summary now runs on a current generation model — noticeably more reliable with the percentages it is given, so trend and outlier statements match the underlying numbers, and it holds to the requested length and plain-paragraph format",
+                "AI Summary now reports why it failed — the panel showed the same generic message whether the cause was a retired model, a rejected key, an exhausted balance or a rate limit, which made the outage impossible to diagnose from the app; the actual reason is now shown",
+                "The Anthropic API key is no longer sent to the browser — the summary request now runs on the server, so the key is not readable in the page source",
+                "Very wide date ranges no longer break the AI Summary — a full-year, all-region request could send more session data than the model accepts and would fail outright; the request is now capped at the most recent sessions in range and notes when it has trimmed",
+              ]},
+              { version: "4.0", date: "August 2026", badge: null, items: [
+                "Rep Comparison chart no longer repeats the same rep — reps with more than one profile record (usually differing only in capitalisation or spacing) were each drawing their own bar and claiming the same sessions, so a rep with three records appeared three times with identical totals; all records for a person now resolve to one bar [Critical]",
+                "Rep Comparison bars now re-sort correctly when switching between SESSIONS and PT BEDS — duplicate rep names were breaking the ordering, leaving bars in a scrambled sequence that didn't match their values",
+                "Two different reps who share a first name and last initial (for example two David A's) now show their full names instead of an identical abbreviation",
+                "All Regions rep count now counts people rather than profile records",
+                "PDF Performance by Hospital page fixed — hospital names were being drawn twice, with the stray copy drifting further down the page for each hospital, leaving duplicate text scattered across the sheet [Critical]",
+                "PDF hospital cards now wrap onto multiple rows instead of shrinking until the names overflowed and collided with the percentages — readable from two hospitals up to twenty-plus",
+                "PDF comparison table column headers no longer break in the middle of words, and when every facility shares a prefix (for example Kaiser) the headers show just the distinguishing name with a note under the title",
+                "PDF comparison table continues onto a second page when there are more than twelve hospitals, rather than compressing every column past legibility",
+                "PowerPoint exports no longer end with a blank Per Bed Detail slide — a leftover block was adding a titled but empty slide to every deck [Critical]",
+                "PowerPoint now includes the Kaiser metrics (Heel Boots, Turn Clock) that it had been silently dropping, so a Kaiser deck's percentages finally agree with the same report's PDF [Critical]",
+                "PowerPoint compliance cards resize to fit the metric count — at nine metrics the cards previously ran off the right edge of the slide",
+                "PowerPoint hospital chart labels are angled and scaled so twelve facility names stay readable, with the shared prefix moved to a note above the chart",
+                "PowerPoint session log now fits the slide when hospital names wrap onto two lines, and includes the Kaiser and Mayo metric columns",
+                "PDF and PowerPoint title pages now wrap the facility list instead of running it off the edge of the page — the roster wraps to three lines, adds a facility count, and collapses any remainder into a +N more",
+                "Sessions are now attributed using the name on the user's profile rather than the one captured when they first signed up, so a rep who registered with only a first name no longer has their sessions filed under it [Critical]",
+                "Reps whose name has since been corrected still see their full history — sessions are matched against every name the account has been known by, so nothing disappears while records are reconciled",
+              ]},
+              { version: "3.9", date: "August 2026", badge: null, items: [
+                "Compliance percentages now pool patients across sessions instead of averaging each session's percentage — a metric where 8 of 16 patients qualified now correctly reads 50%, not a session-weighted figure like 54%; applied everywhere numbers appear: dashboard, Performers, PDF, PowerPoint, Excel and the server-rendered report [Critical]",
+                "New Assessment tab — walk a unit and catalog each product with its part number, the hospital's own item number, the protocol it's used under, the workflow actually in practice, and up to three photos; includes a History view and PDF/Excel export, and is kept entirely separate from compliance sessions so it never affects audit numbers",
+                "Duplicate-hospital detection in Admin now ignores boilerplate words (medical, center, hospital) and requires an 85% match, so distinct facilities that share those words are no longer flagged as duplicates",
+                "Clinical users are excluded from the Rep Comparison chart, where they previously appeared with no sessions of their own",
+                "PDF trend indicators render as clean stoplight dots rather than occasionally garbled characters",
+              ]},
+              { version: "3.8", date: "July 2026", badge: null, items: [
+                "Range-aware comparison restored — when a date range filter is set, the Month-over-Month card and the PDF/PowerPoint comparison page compare the selected period against the equal-length period immediately before it, instead of always showing the current calendar month; this v3.6 feature was also lost in the deploy regression and is now back",
+              ]},
+              { version: "3.7", date: "July 2026", badge: null, items: [
+                "Restored v3.4 and v3.5 features after a deploy regression — the v3.6 release was accidentally built on an outdated file, which reverted the 1000-session pagination fix, the Kaiser South Sacramento Air Supply Connected metric, the OTP password reset flow, per-bed compliance fixes, auto-report scheduling controls, and admin user search; all are now back [Critical]",
+                "Incomplete-data warning — if any session data fails to load partway through, the app now shows a visible warning banner instead of silently displaying partial totals [Critical]",
+              ]},
+              { version: "3.6", date: "July 2026", badge: null, items: [
+                "Range-aware period comparison in PDF and PPTX exports",
+              ]},
+              { version: "3.5", date: "June 2026", badge: null, items: [
+                "1000-session cap fixed — once the database grew past 1,000 sessions, the Admin all-sessions list, national-average benchmark, and region/KAM/clinical views were silently dropping every session beyond the first 1,000; all session loads now page through the full dataset [Critical]",
+              ]},
+              { version: "3.4", date: "May 2026", badge: null, items: [
+                "Per Bed totals fix — corrected an issue where untouched beds (visually showing red ✗) were excluded from compliance calculations, causing some sessions to read 100% when actual compliance was lower; untouched beds now count as NO to match the visual default [Critical]",
+                "Auto report PDF redesign — scheduled reports now attach the full branded dashboard PDF, generated server-side with the same formatting as the manual Export PDF button",
+                "Per-schedule metric selector — when creating or editing an auto report, admins can pick exactly which metrics to include in both the email body and the attached PDF [Admin]",
+                "Auto report timing fix — daily, weekly, and monthly schedules now fire at the configured Eastern Time hour (previously some schedules could fire multiple times per day) [Admin]",
+                "Salesforce account roster refresh — updated to the May 2026 master roster (9,121 accounts), with old account IDs preserved so existing hospital mappings continue to work [Admin]",
+                "Hospital merge tool — admins can now merge duplicate hospital entries via SQL, automatically reassigning sessions, KAM access, and Salesforce mappings [Admin]",
+              ]},
+              { version: "3.3", date: "April 2026", badge: null, items: [
                 "Salesforce integration — compliance sessions automatically sync to the matching Salesforce Account record when logged; deletions in CareTrack also remove the Salesforce record [Admin]",
                 "Salesforce Account ID mapping — admins can map any hospital to its Salesforce Account ID directly in Hospital Configuration, with a built-in search across all 8,000+ HoverTech accounts [Admin]",
                 "Shared hospital accounts — admins can mark a hospital as a shared account; reps who have logged there see each other's sessions across Dashboard, History, and Performers [Admin]",
@@ -6510,7 +7044,7 @@ export default function App() {
               <h2 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 22, fontWeight: 400 }}>Manage Units</h2>
               <button onClick={() => setShowUnitManager(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
-            <UnitManagerBody onClose={() => setShowUnitManager(false)} />
+            <UnitManagerBody onClose={() => setShowUnitManager(false)} clinicalHospital={isClinical ? myProfile?.clinical_hospital : null} />
           </div>
         </div>
       )}
@@ -6589,6 +7123,11 @@ export default function App() {
               <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
             </svg>
           )},
+          ...(!isClinical ? [{ id: "assessment", label: "Assess", icon: (active) => (
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={active ? C.primary : C.inkLight} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 12l2.5 2.5L16 9"/>
+            </svg>
+          )}] : []),
           { id: "dashboard", label: "Dash", icon: (active) => (
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={active ? C.primary : C.inkLight} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="12" width="4" height="9"/><rect x="10" y="7" width="4" height="14"/><rect x="17" y="3" width="4" height="18"/>
