@@ -1152,6 +1152,44 @@ const HospitalInput = ({ value, onChange, hospitals, entries = [] }) => {
   );
 };
 
+// ── Unit name normalisation ───────────────────────────────────────────────────
+// Unit names were free text: every capitalisation, spacing and stray-space
+// variant a rep typed became its own unit, splitting one ward's compliance
+// across several buckets. Northwell LIJ alone had 65 spellings of 27 units.
+//
+// JS trim() does NOT strip \u00A0 (NBSP), \u200B (zero-width) or \uFEFF (BOM),
+// so those are translated to spaces explicitly before whitespace is collapsed.
+const INVISIBLE_RE = /[\u00A0\u1680\u180E\u2000-\u200D\u2028\u2029\u202F\u205F\u2060\u3000\uFEFF]/g;
+const UNIT_ACRONYMS = ["CTICU", "TSICU", "CVICU", "NSICU", "MICU", "SICU", "NICU", "PICU", "PACU", "CCU", "CSSU", "RCU", "CTI", "ED", "OR"];
+
+const normalizeUnit = (raw) => {
+  if (raw === null || raw === undefined) return "";
+  const s = String(raw).replace(INVISIBLE_RE, " ").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+
+  // Floor units: "8north" / "4 SOUTH" / "9 tower " -> "8 North" / "4 South" / "9 Tower"
+  const floor = s.match(/^(\d+)\s*(north|south|east|west|tower)$/i);
+  if (floor) {
+    const w = floor[2].toLowerCase();
+    return `${floor[1]} ${w.charAt(0).toUpperCase()}${w.slice(1)}`;
+  }
+
+  // ICU family with optional trailing number: "micu 2" / "MICU2 " -> "MICU2"
+  const icu = s.match(/^([A-Za-z]{2,6})\s*(\d*)$/);
+  if (icu && UNIT_ACRONYMS.includes(icu[1].toUpperCase())) return icu[1].toUpperCase() + icu[2];
+
+  // Tower shorthand: "t4" -> "T4"
+  if (/^t\d+$/i.test(s)) return s.toUpperCase();
+
+  // Anything the rules don't recognise passes through cleaned but uncased.
+  // Force-titlecasing arbitrary names would mangle legitimate unit labels;
+  // the admin Merge Units panel is the right tool for those.
+  return s;
+};
+
+// Grouping key — two spellings that share a key are the same unit.
+const unitKey = (raw) => normalizeUnit(raw).toLowerCase();
+
 // ── Hospital/Unit localStorage helpers ────────────────────────────────────────
 const getHospitalData = () => {
   try { return JSON.parse(localStorage.getItem("caretrack_hospital_data") || "{}"); } catch { return {}; }
@@ -1162,7 +1200,15 @@ const saveHospitalData = (data) => {
 const getUnitsForHospital = (hospital) => {
   if (!hospital) return [];
   const data = getHospitalData();
-  return data[hospital]?.units || [];
+  const raw = data[hospital]?.units || [];
+  // Collapse legacy picklist entries saved before normalisation existed, so an
+  // existing device doesn't keep offering "4 south" alongside "4 South".
+  const seen = new Map();
+  raw.forEach(u => {
+    const clean = normalizeUnit(u);
+    if (clean && !seen.has(unitKey(clean))) seen.set(unitKey(clean), clean);
+  });
+  return [...seen.values()].sort();
 };
 const getProtocolForUnit = (hospital, unit) => {
   if (!hospital || !unit) return "";
@@ -1170,11 +1216,14 @@ const getProtocolForUnit = (hospital, unit) => {
   return data[hospital]?.protocols?.[unit] || "";
 };
 const saveHospitalUnit = (hospital, unit, protocol) => {
-  if (!hospital || !unit) return;
+  const clean = normalizeUnit(unit);
+  if (!hospital || !clean) return;
   const data = getHospitalData();
   if (!data[hospital]) data[hospital] = { units: [], protocols: {} };
-  if (!data[hospital].units.includes(unit)) data[hospital].units.push(unit);
-  if (protocol) data[hospital].protocols[unit] = protocol;
+  // Case-insensitive membership test — includes() alone let "4 south" in
+  // alongside "4 South" and is how the picklist accumulated duplicates.
+  if (!data[hospital].units.some(u => unitKey(u) === unitKey(clean))) data[hospital].units.push(clean);
+  if (protocol) data[hospital].protocols[clean] = protocol;
   saveHospitalData(data);
 };
 const getBedCount = (hospital, unit) => {
@@ -1228,11 +1277,19 @@ const UnitInput = ({ value, onChange, hospital }) => {
       <div style={{ position: "relative" }}>
         <input type="text" value={value}
           onChange={e => { onChange(e.target.value); setOpen(true); }}
-          onFocus={() => setOpen(units.length > 0)}
           placeholder="e.g. 3 North, ICU, 4 South"
           style={{ width: "100%", background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 36px 10px 12px", fontSize: 14, color: C.ink, outline: "none" }}
           onFocus={e => { e.target.style.borderColor = C.primary; setOpen(units.length > 0); }}
-          onBlur={e => e.target.style.borderColor = C.border}
+          onBlur={e => {
+            e.target.style.borderColor = C.border;
+            // Snap to the spelling already on file when the typed text resolves
+            // to the same unit. Without this a rep who types "4 south" and never
+            // taps the suggestion creates a second unit.
+            const cleaned = normalizeUnit(value);
+            const match = units.find(u => unitKey(u) === unitKey(cleaned));
+            const next = match || cleaned;
+            if (next !== value) onChange(next);
+          }}
         />
         {units.length > 0 && <button onClick={() => setOpen(o => !o)} style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: C.inkLight, fontSize: 12 }}>▾</button>}
       </div>
@@ -1394,6 +1451,11 @@ export default function App() {
   const [sfSyncing, setSfSyncing] = useState({});
   const [configuringHospital, setConfiguringHospital] = useState(null);
   const [hospitalRenameResult, setHospitalRenameResult] = useState(null);
+  const [mergeUnitsHospital, setMergeUnitsHospital] = useState("");
+  const [mergeUnitsFrom, setMergeUnitsFrom] = useState("");
+  const [mergeUnitsTo, setMergeUnitsTo] = useState("");
+  const [mergingUnits, setMergingUnits] = useState(false);
+  const [mergeUnitsResult, setMergeUnitsResult] = useState(null);
   const [dismissedDuplicates, setDismissedDuplicates] = useState(() => {
     try { return JSON.parse(localStorage.getItem("caretrack_dismissed_dupes") || "[]"); } catch { return []; }
   });
@@ -1451,7 +1513,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.1";
+  const CURRENT_VERSION = "4.3";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -2227,7 +2289,7 @@ export default function App() {
     const fourHoursAgo = Date.now() - (4 * 60 * 60 * 1000);
     const duplicate = entries.find(e =>
       e.hospital?.toLowerCase().trim() === form.hospital.toLowerCase().trim() &&
-      e.location?.toLowerCase().trim() === form.location.toLowerCase().trim() &&
+      unitKey(e.location) === unitKey(form.location) &&
       (e.date === form.date || (e.created_at && new Date(e.created_at).getTime() > fourHoursAgo))
     );
     if (duplicate) {
@@ -2251,7 +2313,10 @@ export default function App() {
       ? `${baseUserName} (Clinical, ${myProfile.clinical_hospital})`
       : baseUserName;
     const payload = {
-      date: form.date, hospital: form.hospital || null, location: form.location || null,
+      // location is normalised on the way in so capitalisation and stray spaces
+      // can't split one ward across several units. The offline queue below reuses
+      // this same payload, so queued sessions get the same treatment.
+      date: form.date, hospital: form.hospital || null, location: normalizeUnit(form.location) || null,
       protocol_for_use: form.protocol_for_use || null, notes: form.notes || null, logged_by: userName,
       ...Object.fromEntries(getMetrics(form.hospital).flatMap(m => {
         const rawNum = form[`${m.id}_num`];
@@ -2555,6 +2620,54 @@ export default function App() {
     };
   });
 
+  // Rewrites one or more unit spellings to a single canonical name for one
+  // hospital, across sessions and bed_layouts. Scoped to a hospital on purpose:
+  // "CCU" at one facility is not necessarily "CCU" at another.
+  const mergeUnitsInto = async (hospital, fromUnits, toUnit) => {
+    const targets = fromUnits.filter(u => u !== toUnit);
+    if (!hospital || !toUnit || targets.length === 0) return { count: 0 };
+
+    const { data, error } = await supabase
+      .from("sessions")
+      .update({ location: toUnit })
+      .eq("hospital", hospital)
+      .in("location", targets)
+      .select("id");
+    if (error) return { error: error.message };
+
+    // bed_layouts is keyed by (hospital, unit) but the column name has varied;
+    // a failure here must not roll back the session rewrite, which is the part
+    // that actually drives the dashboards.
+    try {
+      await supabase.from("bed_layouts").update({ location: toUnit })
+        .eq("hospital", hospital).in("location", targets);
+    } catch (e) { console.warn("bed_layouts unit merge skipped:", e); }
+
+    const rewrite = (arr) => arr.map(e =>
+      e.hospital === hospital && targets.includes(e.location) ? { ...e, location: toUnit } : e);
+    setAllEntriesFull(rewrite);
+    setEntries(rewrite);
+
+    // Collapse the local picklist too, or the merged spellings come straight back.
+    const hd = getHospitalData();
+    if (hd[hospital]) {
+      hd[hospital].units = [...new Set((hd[hospital].units || [])
+        .map(u => targets.includes(u) ? toUnit : u))];
+      targets.forEach(t => {
+        if (hd[hospital].protocols?.[t] && !hd[hospital].protocols[toUnit]) hd[hospital].protocols[toUnit] = hd[hospital].protocols[t];
+        if (hd[hospital].protocols) delete hd[hospital].protocols[t];
+        if (hd[hospital].bedCounts?.[t] && !hd[hospital].bedCounts[toUnit]) hd[hospital].bedCounts[toUnit] = hd[hospital].bedCounts[t];
+        if (hd[hospital].bedCounts) delete hd[hospital].bedCounts[t];
+        if (hd[hospital].bedRooms?.[t] && !hd[hospital].bedRooms[toUnit]) hd[hospital].bedRooms[toUnit] = hd[hospital].bedRooms[t];
+        if (hd[hospital].bedRooms) delete hd[hospital].bedRooms[t];
+      });
+      saveHospitalData(hd);
+    }
+
+    await logAudit("UNITS_MERGED", { hospital, from: targets, into: toUnit, count: (data || []).length });
+    return { count: (data || []).length };
+  };
+
   const startEdit = (e) => {
     setEditingId(e.id);
     setEditForm({ ...e });
@@ -2570,7 +2683,7 @@ export default function App() {
     const payload = {
       date: editForm.date,
       hospital: editForm.hospital || null,
-      location: editForm.location || null,
+      location: normalizeUnit(editForm.location) || null,
       protocol_for_use: editForm.protocol_for_use || null,
       notes: editForm.notes || null,
       ...Object.fromEntries(METRICS.flatMap(m => {
@@ -3426,7 +3539,7 @@ export default function App() {
                         const earlyDup = form.date && entries.find(e =>
                           e.date === form.date &&
                           e.hospital?.toLowerCase().trim() === form.hospital.toLowerCase().trim() &&
-                          e.location?.toLowerCase().trim() === form.location.toLowerCase().trim()
+                          unitKey(e.location) === unitKey(form.location)
                         );
                         return earlyDup ? (
                           <div style={{ background: C.amberLight, border: `1px solid ${C.amber}44`, borderRadius: 10, padding: "12px 16px", display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 4 }}>
@@ -5913,6 +6026,142 @@ export default function App() {
                   );
                 })()}
 
+                {/* Merge Units */}
+                {(() => {
+                  const allHospitals = [...new Set(allEntriesFull.map(e => e.hospital).filter(Boolean))].sort();
+                  const h = mergeUnitsHospital;
+
+                  // Every spelling in use at this hospital, with session counts.
+                  const counts = {};
+                  allEntriesFull.forEach(e => {
+                    if (e.hospital === h && e.location) counts[e.location] = (counts[e.location] || 0) + 1;
+                  });
+                  const spellings = Object.keys(counts).sort();
+
+                  // Group spellings that normalise to the same unit. A group is
+                  // actionable if it has more than one spelling, or its single
+                  // spelling isn't yet in canonical form.
+                  const groups = {};
+                  spellings.forEach(u => {
+                    const k = unitKey(u);
+                    if (!groups[k]) groups[k] = [];
+                    groups[k].push(u);
+                  });
+                  const actionable = Object.values(groups)
+                    .map(variants => ({
+                      variants: [...variants].sort((a, b) => counts[b] - counts[a]),
+                      target: normalizeUnit(variants[0]),
+                    }))
+                    .filter(g => g.variants.length > 1 || g.variants[0] !== g.target)
+                    .sort((a, b) => a.target.localeCompare(b.target));
+
+                  const canonicalUnits = [...new Set(spellings.map(u => normalizeUnit(u)))].sort();
+
+                  return (
+                    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: "24px" }}>
+                      <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>MERGE UNITS</div>
+                      <p style={{ fontSize: 13, color: C.inkMid, marginBottom: 20, lineHeight: 1.6 }}>
+                        Consolidates unit spellings within one hospital. Sessions logged before v4.3 were saved exactly as typed, so the same ward can appear several times with different capitalisation or spacing — each one splitting that ward's compliance into a separate bucket.
+                      </p>
+
+                      <div style={{ marginBottom: 20 }}>
+                        <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>HOSPITAL</label>
+                        <select
+                          value={mergeUnitsHospital}
+                          onChange={e => { setMergeUnitsHospital(e.target.value); setMergeUnitsFrom(""); setMergeUnitsTo(""); setMergeUnitsResult(null); }}
+                          style={{ width: "100%", maxWidth: 420, background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 12px", fontSize: 13, color: h ? C.ink : C.inkLight, fontFamily: "'IBM Plex Sans', sans-serif" }}>
+                          <option value="">Select a hospital…</option>
+                          {allHospitals.map(x => <option key={x} value={x}>{x}</option>)}
+                        </select>
+                      </div>
+
+                      {mergeUnitsResult && (
+                        <div style={{ background: mergeUnitsResult.error ? C.redLight : C.greenLight, border: `1px solid ${mergeUnitsResult.error ? C.red : C.green}33`, borderRadius: 8, padding: "10px 14px", marginBottom: 16, fontSize: 12, color: mergeUnitsResult.error ? C.red : C.green }}>
+                          {mergeUnitsResult.error ? `Error: ${mergeUnitsResult.error}` : `✓ Rewrote ${mergeUnitsResult.count} session${mergeUnitsResult.count !== 1 ? "s" : ""}.`}
+                        </div>
+                      )}
+
+                      {h && (
+                        <>
+                          <div style={{ fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 10 }}>
+                            {spellings.length} SPELLING{spellings.length !== 1 ? "S" : ""} · {canonicalUnits.length} UNIT{canonicalUnits.length !== 1 ? "S" : ""}
+                          </div>
+
+                          {actionable.length === 0 ? (
+                            <div style={{ background: C.greenLight, border: `1px solid ${C.green}33`, borderRadius: 8, padding: "12px 16px", fontSize: 13, color: C.green, marginBottom: 20 }}>
+                              ✓ No spelling variants detected — every unit at this hospital is already consistent.
+                            </div>
+                          ) : (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 24 }}>
+                              {actionable.map(g => (
+                                <div key={g.target} style={{ background: C.amberLight, border: `1px solid ${C.amber}33`, borderRadius: 8, padding: "12px 16px" }}>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                                    {g.variants.map(v => (
+                                      <span key={v} style={{ fontSize: 12, color: C.ink, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 6, padding: "2px 8px", fontFamily: "'IBM Plex Mono', monospace" }}>
+                                        {v.replace(/ /g, "·")} <span style={{ color: C.inkLight }}>{counts[v]}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                  <button
+                                    disabled={mergingUnits}
+                                    onClick={async () => {
+                                      if (!window.confirm(`Rewrite ${g.variants.filter(v => v !== g.target).length} spelling(s) to "${g.target}" at ${h}? This cannot be undone.`)) return;
+                                      setMergingUnits(true); setMergeUnitsResult(null);
+                                      const r = await mergeUnitsInto(h, g.variants, g.target);
+                                      setMergingUnits(false); setMergeUnitsResult(r);
+                                    }}
+                                    style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.primary, background: C.primaryLight, border: `1px solid ${C.primary}33`, borderRadius: 6, padding: "4px 12px", cursor: mergingUnits ? "not-allowed" : "pointer", letterSpacing: "0.04em" }}>
+                                    MERGE ALL → "{g.target}"
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 18 }}>
+                            <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>MANUAL MERGE</div>
+                            <p style={{ fontSize: 12, color: C.inkMid, marginBottom: 14, lineHeight: 1.6 }}>
+                              For units the rules can't detect — abbreviations and shorthand, like "T4" for "4 Tower" or "CTI" for "CTICU". Confirm with the rep before merging; these are clinical locations, not typos.
+                            </p>
+                            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                              <div style={{ flex: "1 1 180px" }}>
+                                <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>MERGE THIS UNIT</label>
+                                <select value={mergeUnitsFrom} onChange={e => setMergeUnitsFrom(e.target.value)}
+                                  style={{ width: "100%", background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: "9px 12px", fontSize: 13, color: mergeUnitsFrom ? C.ink : C.inkLight, fontFamily: "'IBM Plex Sans', sans-serif" }}>
+                                  <option value="">Select…</option>
+                                  {canonicalUnits.map(u => <option key={u} value={u}>{u}</option>)}
+                                </select>
+                              </div>
+                              <div style={{ flex: "1 1 180px" }}>
+                                <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>INTO THIS UNIT</label>
+                                <select value={mergeUnitsTo} onChange={e => setMergeUnitsTo(e.target.value)}
+                                  style={{ width: "100%", background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8, padding: "9px 12px", fontSize: 13, color: mergeUnitsTo ? C.ink : C.inkLight, fontFamily: "'IBM Plex Sans', sans-serif" }}>
+                                  <option value="">Select…</option>
+                                  {canonicalUnits.filter(u => u !== mergeUnitsFrom).map(u => <option key={u} value={u}>{u}</option>)}
+                                </select>
+                              </div>
+                              <button
+                                disabled={!mergeUnitsFrom || !mergeUnitsTo || mergeUnitsFrom === mergeUnitsTo || mergingUnits}
+                                onClick={async () => {
+                                  if (!window.confirm(`Merge all "${mergeUnitsFrom}" sessions into "${mergeUnitsTo}" at ${h}? This cannot be undone.`)) return;
+                                  setMergingUnits(true); setMergeUnitsResult(null);
+                                  // Catch every spelling that resolves to the source unit, not just the canonical one.
+                                  const sources = spellings.filter(u => unitKey(u) === unitKey(mergeUnitsFrom));
+                                  const r = await mergeUnitsInto(h, sources, mergeUnitsTo);
+                                  setMergingUnits(false); setMergeUnitsResult(r);
+                                  if (!r.error) { setMergeUnitsFrom(""); setMergeUnitsTo(""); }
+                                }}
+                                style={{ background: (!mergeUnitsFrom || !mergeUnitsTo || mergeUnitsFrom === mergeUnitsTo || mergingUnits) ? C.surfaceAlt : C.primary, color: (!mergeUnitsFrom || !mergeUnitsTo || mergeUnitsFrom === mergeUnitsTo || mergingUnits) ? C.inkLight : "white", border: "none", borderRadius: 8, padding: "10px 20px", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", cursor: (!mergeUnitsFrom || !mergeUnitsTo || mergeUnitsFrom === mergeUnitsTo || mergingUnits) ? "not-allowed" : "pointer", letterSpacing: "0.06em" }}>
+                                {mergingUnits ? "MERGING…" : "MERGE"}
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* KAM Coverage Map */}
                 {(() => {
                   const allHospitals = [...new Set(allEntriesFull.map(e => e.hospital).filter(Boolean))].sort();
@@ -6816,7 +7065,16 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.2", date: "August 2026", badge: "LATEST", items: [
+              { version: "4.3", date: "August 2026", badge: "LATEST", items: [
+                "Unit names are now saved in one consistent form — every capitalisation and spacing variant a rep typed was previously stored as a separate unit, so a single ward's audits were split across several entries and its compliance rate was calculated from only a fraction of its sessions; one account had 65 spellings covering 27 real units [Critical]",
+                "Dashboard and History unit filters no longer list the same ward several times over",
+                "Invisible characters pasted or auto-inserted into a unit name (non-breaking spaces, zero-width spaces) are now stripped on save — these were undetectable on screen and produced two units that looked identical",
+                "Typing a unit that already exists now snaps to the existing spelling instead of creating a new one",
+                "Duplicate session detection now recognises a repeat visit regardless of how the unit was capitalised",
+                "Merge Units — admins can consolidate unit spellings for any hospital, with variants detected automatically and a manual merge for shorthand like T4 into 4 Tower [Admin]",
+                "What's New badge fixed — the app was checking against version 4.1 while 4.2 was the current release, so the 4.2 notes never announced themselves",
+              ]},
+              { version: "4.2", date: "August 2026", badge: null, items: [
                 "Password reset accepts your code again — the app was binding each emailed code to the one browser that requested it, so a code requested on your phone and typed on your laptop was rejected as invalid, as was any code entered after your phone had cleared the app's stored data; codes now work from any device [Critical]",
                 "Verification codes no longer rejected for users who never confirmed their email address — the app checked the code against only one of the four forms Supabase can issue it in, and the mismatch produced the same error as a wrong code, so the code looked invalid when it was correct [Critical]",
                 "Reset errors now say what actually went wrong — a rejected code, an expired code and a rate limit all showed the same raw message, so there was no way to tell whether to retry, wait, or request a new code",
