@@ -1403,6 +1403,28 @@ const FilterBar = ({ value, onChange, label, hospitals, locked = false }) => (
   </div>
 );
 
+// Multi-select variant of FilterBar. `values` is an array; empty array = "All".
+const MultiFilterBar = ({ values, onChange, label, options }) => {
+  const allOn = values.length === 0;
+  const chip = (on) => ({ padding: "6px 14px", borderRadius: 20, fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", cursor: "pointer", transition: "all 0.15s", border: `1px solid ${on ? C.primary : C.border}`, background: on ? C.primary : "none", color: on ? "white" : C.inkMid, minHeight: 36 });
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }} className="filter-bar">
+      <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.08em" }}>{label}{values.length > 1 ? ` (${values.length})` : ""}</span>
+      <button onClick={() => onChange([])} style={chip(allOn)}>All</button>
+      {options.map(o => {
+        const on = values.includes(o);
+        return (
+          <button key={o} aria-pressed={on}
+            onClick={() => onChange(on ? values.filter(x => x !== o) : [...values, o])}
+            style={chip(on)}>
+            {on && values.length > 1 ? "✓ " : ""}{o}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 // ── Email Modal ───────────────────────────────────────────────────────────────
 
 // ── Main App ──────────────────────────────────────────────────────────────────
@@ -1513,7 +1535,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.3";
+  const CURRENT_VERSION = "4.4";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -1578,7 +1600,7 @@ export default function App() {
   const [hospitalFilter, setHospitalFilter] = useState("All");
   const [hospitalMultiFilter, setHospitalMultiFilter] = useState([]); // admin/VP-only multi-hospital filter for Dashboard
   const [userSearch, setUserSearch] = useState(""); // admin User Management search box
-  const [unitFilter, setUnitFilter] = useState("All");
+  const [unitFilters, setUnitFilters] = useState([]); // Dashboard unit multi-select; empty = all units
   const [repFilter, setRepFilter] = useState("All");
   const [regionSortBy, setRegionSortBy] = useState("avg");
   const [regionSortDir, setRegionSortDir] = useState("desc");
@@ -2411,7 +2433,6 @@ export default function App() {
   // Apply all filters
   const applyFilters = (list, hFilter) => list.filter(e => {
     if (hFilter !== "All" && e.hospital !== hFilter) return false;
-    if (unitFilter !== "All" && e.location !== unitFilter) return false;
     if (repFilter !== "All" && e.logged_by !== repFilter) return false;
     if (dateFrom && e.date < dateFrom) return false;
     if (dateTo && e.date > dateTo) return false;
@@ -2444,9 +2465,13 @@ export default function App() {
   const multiActive = (isAdmin || isVP) && hospitalFilter === "All" && hospitalMultiFilter.length > 0;
 
   // Label used by exports (filename + report header). Falls back to the single-select hospitalFilter.
+  const unitSet = new Set(unitFilters);
+  const unitPass = (e) => unitSet.size === 0 || unitSet.has(e.location);
+  const unitLabel = unitFilters.length === 0 ? "" : (unitFilters.length === 1 ? unitFilters[0] : `${unitFilters.length} Units`);
+
   const exportLabel = multiActive
     ? (hospitalMultiFilter.length === 1 ? hospitalMultiFilter[0] : `${hospitalMultiFilter.length} Hospitals`)
-    : hospitalFilter;
+    : (hospitalFilter !== "All" && unitLabel ? `${hospitalFilter} - ${unitLabel}` : hospitalFilter);
 
   const filteredDashboard = (() => {
     if (multiActive) {
@@ -2454,9 +2479,9 @@ export default function App() {
       // VPs via the All Regions tab fetch). Fall back to proxyEntries if not yet loaded.
       const source = (allEntriesFull && allEntriesFull.length > 0) ? allEntriesFull : proxyEntries;
       const selected = new Set(hospitalMultiFilter);
-      return applyFilters(source, "All").filter(e => selected.has(e.hospital));
+      return applyFilters(source, "All").filter(e => selected.has(e.hospital) && unitPass(e));
     }
-    return applyFilters(proxyEntries, hospitalFilter).filter(e => hospitalFilter !== "All" ? true : !isTrialHospital(e.hospital));
+    return applyFilters(proxyEntries, hospitalFilter).filter(e => unitPass(e) && (hospitalFilter !== "All" ? true : !isTrialHospital(e.hospital)));
   })();
 
   // Use branding for the selected hospital, or auto-detect if only one hospital in view
@@ -2566,7 +2591,7 @@ export default function App() {
           if (hospitalFilter !== "All" && e.hospital !== hospitalFilter) return false;
           if (hospitalFilter === "All" && isTrialHospital(e.hospital)) return false;
         }
-        if (unitFilter !== "All" && e.location !== unitFilter) return false;
+        if (!unitPass(e)) return false;
         if (repFilter !== "All" && e.logged_by !== repFilter) return false;
         return true;
       });
@@ -3700,7 +3725,7 @@ export default function App() {
                     {!loading && <> · {filteredDashboard.length} session{filteredDashboard.length !== 1 ? "s" : ""}</>}
                   </p>
                 ) : (
-                  <p style={{ color: C.inkMid, fontSize: 13 }}>{loading ? "Loading..." : `${filteredDashboard.length} session${filteredDashboard.length !== 1 ? "s" : ""}${multiActive ? ` · ${hospitalMultiFilter.length} hospitals` : (hospitalFilter !== "All" ? ` · ${hospitalFilter}` : "")}${unitFilter !== "All" ? ` · ${unitFilter}` : ""}${repFilter !== "All" ? ` · ${repFilter.split(" ")[0]}` : ""}${dateFrom || dateTo ? ` · filtered` : ""}`}</p>
+                  <p style={{ color: C.inkMid, fontSize: 13 }}>{loading ? "Loading..." : `${filteredDashboard.length} session${filteredDashboard.length !== 1 ? "s" : ""}${multiActive ? ` · ${hospitalMultiFilter.length} hospitals` : (hospitalFilter !== "All" ? ` · ${hospitalFilter}` : "")}${unitLabel ? ` · ${unitLabel}` : ""}${repFilter !== "All" ? ` · ${repFilter.split(" ")[0]}` : ""}${dateFrom || dateTo ? ` · filtered` : ""}`}</p>
                 )}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-end" }} className="dashboard-filters">
@@ -3710,7 +3735,7 @@ export default function App() {
                       // Admins/VPs see the full hospital_branding list so they can pick hospitals
                       // that don't yet have any sessions logged.
                       const list = (isAdmin || isVP) && hospitalList.length > 0 ? hospitalList : hospitals;
-                      return list.length > 0 && <FilterBar value={hospitalFilter} onChange={v => { setHospitalFilter(v); setUnitFilter("All"); setHospitalMultiFilter([]); }} label="HOSPITAL" hospitals={list} />;
+                      return list.length > 0 && <FilterBar value={hospitalFilter} onChange={v => { setHospitalFilter(v); setUnitFilters([]); setHospitalMultiFilter([]); }} label="HOSPITAL" hospitals={list} />;
                     })()
                 }
                 {/* Admin/VP multi-hospital selector — only useful when single-select is "All" */}
@@ -3746,7 +3771,7 @@ export default function App() {
                 {hospitalFilter !== "All" && (() => {
                   const units = [...new Set(proxyEntries.filter(e => e.hospital === hospitalFilter && e.location).map(e => e.location))].sort();
                   if (units.length <= 1) return null;
-                  return <FilterBar value={unitFilter} onChange={setUnitFilter} label="UNIT" hospitals={units} />;
+                  return <MultiFilterBar values={unitFilters} onChange={setUnitFilters} label="UNIT" options={units} />;
                 })()}
                 {(isDirector || isVP) && regionRepNames.length > 0 && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }} className="filter-bar">
@@ -4540,7 +4565,7 @@ export default function App() {
                       {/* Hospital rows — compact card style */}
                       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                         {hospitalRankings.map((h, i) => (
-                          <div key={h.name} onClick={() => { setHospitalFilter(h.name); setTab("dashboard"); }}
+                          <div key={h.name} onClick={() => { setHospitalFilter(h.name); setUnitFilters([]); setTab("dashboard"); }}
                             style={{ background: C.bg, borderRadius: 8, padding: "12px 14px", cursor: "pointer", display: "flex", flexDirection: "column", gap: 8 }}>
                             {/* Top row: rank + name + score */}
                             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -7065,7 +7090,13 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.3", date: "August 2026", badge: "LATEST", items: [
+              { version: "4.4", date: "October 2026", badge: "LATEST", items: [
+                "Dashboard unit filter now supports multiple units — tap any combination of units to pool them into one view; tap All to clear. Metric cards, trend chart, month-over-month and all exports (PPTX, PDF, Excel) reflect the selection",
+                "Exports name the units in the report title and filename when a unit selection is active",
+                "Fixed: a unit selected on the Dashboard was also silently filtering the History tab",
+                "Switching hospitals or drilling in from Territory Overview now clears any previous unit selection",
+              ]},
+              { version: "4.3", date: "August 2026", badge: null, items: [
                 "Unit names are now saved in one consistent form — every capitalisation and spacing variant a rep typed was previously stored as a separate unit, so a single ward's audits were split across several entries and its compliance rate was calculated from only a fraction of its sessions; one account had 65 spellings covering 27 real units [Critical]",
                 "Dashboard and History unit filters no longer list the same ward several times over",
                 "Invisible characters pasted or auto-inserted into a unit name (non-breaking spaces, zero-width spaces) are now stripped on save — these were undetectable on screen and produced two units that looked identical",
