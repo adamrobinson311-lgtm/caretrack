@@ -61,7 +61,7 @@ const today = () => new Date().toLocaleDateString("en-US", { year: "numeric", mo
 export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   const wb = XLSX.utils.book_new();
   wb.Props = {
-    Title: "CareTrack Compliance Report",
+    Title: "CareTrack Bedside Practice Audit Report",
     Author: preparedBy || "HoverTech CareTrack",
     CreatedDate: new Date(),
   };
@@ -80,7 +80,7 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   // ── SHEET 1: SUMMARY ──────────────────────────────────────────────────────
   const summaryData = [];
 
-  summaryData.push(["CareTrack — Wound Care Compliance Report"]);
+  summaryData.push(["CareTrack — Bedside Practice Audit Report"]);
   summaryData.push([`Generated: ${today()}`]);
   if (preparedBy) summaryData.push([`Prepared by: ${preparedBy}`]);
   if (hospitalFilter && hospitalFilter !== "All") summaryData.push([`Hospital Filter: ${hospitalFilter}`]);

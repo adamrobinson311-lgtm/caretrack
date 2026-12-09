@@ -280,7 +280,7 @@ const LoginScreen = ({ onLogin }) => {
               <a href="mailto:edoherty@hovertechinternational.com" style={{ color: C.primary }}>edoherty@hovertechinternational.com</a>
             </p>
           </div>
-          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: C.inkFaint, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: C.inkFaint, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
         </div>
       </div>
     );
@@ -391,7 +391,7 @@ const LoginScreen = ({ onLogin }) => {
             }} style={{ background: "none", border: "none", color: C.primary, cursor: loading ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 500, opacity: loading ? 0.6 : 1 }}>Resend</button></span>}
           </div>
         </div>
-        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: C.inkFaint, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: C.inkFaint, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
       </div>
     </div>
   );
@@ -447,7 +447,7 @@ const PasswordResetScreen = ({ onComplete }) => {
             </div>
           )}
         </div>
-        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
       </div>
     </div>
   );
@@ -581,7 +581,7 @@ const ClinicalInviteScreen = ({ token, currentUser, onComplete }) => {
             <p style={{ fontSize: 13, color: C.inkLight, lineHeight: 1.6, marginBottom: 24 }}>{errorMsg}</p>
             <a href="/" style={{ display: "inline-block", background: C.primary, color: "white", textDecoration: "none", borderRadius: 8, padding: "11px 24px", fontSize: 12, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.06em" }}>GO TO CARETRACK →</a>
           </div>
-          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
         </div>
       </div>
     );
@@ -613,7 +613,7 @@ const ClinicalInviteScreen = ({ token, currentUser, onComplete }) => {
               </a>
             </div>
           </div>
-          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+          <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
         </div>
       </div>
     );
@@ -649,7 +649,7 @@ const ClinicalInviteScreen = ({ token, currentUser, onComplete }) => {
           <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.primary, letterSpacing: "0.12em", marginBottom: 12 }}>YOU'VE BEEN INVITED</div>
           <h2 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 22, fontWeight: 400, color: C.ink, marginBottom: 4 }}>Create your account</h2>
           <p style={{ fontSize: 13, color: C.inkLight, marginBottom: 22, lineHeight: 1.6 }}>
-            View wound care compliance reporting for <strong style={{ color: C.ink }}>{invite.hospital}</strong>.
+            View bedside practice audit reporting for <strong style={{ color: C.ink }}>{invite.hospital}</strong>.
           </p>
           {submitError && <div style={{ background: C.redLight, border: `1px solid #f0c8c8`, borderRadius: 8, padding: "10px 14px", fontSize: 13, color: C.red, marginBottom: 20 }}>⚠ {submitError}</div>}
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -682,7 +682,7 @@ const ClinicalInviteScreen = ({ token, currentUser, onComplete }) => {
             By creating an account, you agree to access compliance data for {invite.hospital} only as authorised by HoverTech International.
           </p>
         </div>
-        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+        <div style={{ textAlign: "center", marginTop: 20, fontSize: 11, color: "#c0bbb9", fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em" }}>CARETRACK · BEDSIDE PRACTICE AUDITS<div style={{ marginTop: 4, fontFamily: "'IBM Plex Sans', sans-serif", letterSpacing: 0 }}>{"Pressure injury prevention & safe patient handling"}</div></div>
       </div>
     </div>
   );
@@ -3359,7 +3359,7 @@ export default function App() {
               <div style={{ width: 1, height: 28, background: C.border }} />
               <div>
                 <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.15em" }}>CARETRACK</div>
-                <div className="header-subtitle" style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, color: C.inkFaint, letterSpacing: "0.1em" }}>WOUND CARE COMPLIANCE</div>
+                <div className="header-subtitle" style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, color: C.inkFaint, letterSpacing: "0.1em" }}>BEDSIDE PRACTICE AUDITS</div>
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 16 }} className="header-right">
@@ -7029,7 +7029,7 @@ export default function App() {
               <>
                 <div style={{ fontSize: 40, marginBottom: 14, textAlign: "center" }}>👋</div>
                 <h2 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 22, fontWeight: 400, marginBottom: 10, textAlign: "center" }}>Welcome to CareTrack</h2>
-                <p style={{ fontSize: 14, color: C.inkMid, lineHeight: 1.7, marginBottom: 20, textAlign: "center" }}>Your tool for tracking wound care compliance across hospitals. Log an audit after every visit — your dashboard builds itself from there.</p>
+                <p style={{ fontSize: 14, color: C.inkMid, lineHeight: 1.7, marginBottom: 20, textAlign: "center" }}>Your tool for auditing bedside practice — pressure injury prevention and safe patient handling — across hospitals. Log an audit after every visit — your dashboard builds itself from there.</p>
                 <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 28 }}>
                   {[
                     ["📋", "Log Audit",  "Record compliance data after each visit"],
@@ -7184,6 +7184,7 @@ export default function App() {
             </div>
             {[
               { version: "4.6", date: "December 2026", badge: "LATEST", items: [
+                "CareTrack is now described as Bedside Practice Audits — covering pressure injury prevention and safe patient handling — across the app, reports and exports",
                 "CareTrack now tells you when a new version is available — a banner at the top offers Reload, so a tab or installed app left open no longer keeps running old code after an update",
               ]},
               { version: "4.5", date: "December 2026", badge: null, items: [
@@ -7455,7 +7456,7 @@ export default function App() {
           <div className="print-modal-content" style={{ background: "white", borderRadius: 16, maxWidth: 600, width: "100%", padding: "40px 44px", boxShadow: "0 20px 60px rgba(0,0,0,0.3)", maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
               <div>
-                <div style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>CARETRACK · WOUND CARE COMPLIANCE</div>
+                <div style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>CARETRACK · BEDSIDE PRACTICE AUDITS</div>
                 <h2 style={{ fontFamily: "'Libre Baskerville', serif", fontSize: 22, fontWeight: 700 }}>Session Summary</h2>
               </div>
               <div style={{ display: "flex", gap: 8 }}>

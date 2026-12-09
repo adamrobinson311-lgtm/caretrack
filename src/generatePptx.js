@@ -6,7 +6,7 @@ export async function generatePptx(entries, summary = "", hospitalFilter = "", p
   const pres = new pptxgen();
   pres.layout = "LAYOUT_16x9";
   pres.author = "HoverTech CareTrack";
-  pres.title = "Wound Care Compliance Report";
+  pres.title = "Bedside Practice Audit Report";
 
   const BRAND = {
     primary:   "4F6E77",
@@ -112,19 +112,20 @@ const pooledOverall = (entries, metrics) => {
   s1.background = { color: brandPrimary };
   s1.addShape(pres.shapes.RECTANGLE, { x: 6.8, y: 0, w: 3.2, h: 5.625, fill: { color: "416069" }, line: { color: "416069" } });
   s1.addShape(pres.shapes.RECTANGLE, { x: 9.6, y: 0, w: 0.4, h: 5.625, fill: { color: BRAND.accent }, line: { color: BRAND.accent } });
-  s1.addText("Wound Care", { x: 0.55, y: 1.3, w: 6.0, h: 0.8, fontSize: 44, fontFace: "Georgia", color: BRAND.white, bold: true, margin: 0 });
-  s1.addText("Compliance Report", { x: 0.55, y: 2.05, w: 6.0, h: 0.8, fontSize: 44, fontFace: "Georgia", color: BRAND.light, bold: false, italic: true, margin: 0 });
-  s1.addShape(pres.shapes.RECTANGLE, { x: 0.55, y: 2.95, w: 2.5, h: 0.04, fill: { color: "7CA8B4" }, line: { color: "7CA8B4" } });
-  s1.addText(`Generated ${today}`, { x: 0.55, y: 3.15, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "A8C8D0", margin: 0 });
-  s1.addText(`${entries.length} units audited${hospitals.length > 1 ? `  ·  ${hospitals.length} facilities` : ""}`, { x: 0.55, y: 3.5, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "A8C8D0", margin: 0 });
+  s1.addText("Bedside Practice", { x: 0.55, y: 1.3, w: 6.0, h: 0.8, fontSize: 44, fontFace: "Georgia", color: BRAND.white, bold: true, margin: 0 });
+  s1.addText("Audit Report", { x: 0.55, y: 2.05, w: 6.0, h: 0.8, fontSize: 44, fontFace: "Georgia", color: BRAND.light, bold: false, italic: true, margin: 0 });
+  s1.addText("Pressure injury prevention & safe patient handling", { x: 0.55, y: 2.92, w: 6.0, h: 0.32, fontSize: 14, fontFace: "Calibri", color: "A8C8D0", margin: 0 });
+  s1.addShape(pres.shapes.RECTANGLE, { x: 0.55, y: 3.32, w: 2.5, h: 0.04, fill: { color: "7CA8B4" }, line: { color: "7CA8B4" } });
+  s1.addText(`Generated ${today}`, { x: 0.55, y: 3.48, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "A8C8D0", margin: 0 });
+  s1.addText(`${entries.length} units audited${hospitals.length > 1 ? `  ·  ${hospitals.length} facilities` : ""}`, { x: 0.55, y: 3.8, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "A8C8D0", margin: 0 });
   // The facility list was a single 0.3in-tall line, so a long roster clipped.
   // Cap the roster and let the remainder collapse into a count.
   const titleMax = 8;
   const titleList = hospitals.length === 0
     ? "All Hospitals"
     : hospitals.slice(0, titleMax).join("  ·  ") + (hospitals.length > titleMax ? `  ·  +${hospitals.length - titleMax} more` : "");
-  s1.addText(titleList, { x: 0.55, y: 3.82, w: 6.0, h: 0.75, fontSize: hospitals.length > 4 ? 9 : 12, fontFace: "Calibri", color: "A8C8D0", valign: "top", margin: 0 });
-  if (preparedBy) s1.addText(`Prepared by ${preparedBy}`, { x: 0.55, y: 4.62, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "7CA8B4", margin: 0 });
+  s1.addText(titleList, { x: 0.55, y: 4.12, w: 6.0, h: 0.6, fontSize: hospitals.length > 4 ? 9 : 12, fontFace: "Calibri", color: "A8C8D0", valign: "top", margin: 0 });
+  if (preparedBy) s1.addText(`Prepared by ${preparedBy}`, { x: 0.55, y: 4.8, w: 6.0, h: 0.3, fontSize: 12, fontFace: "Calibri", color: "7CA8B4", margin: 0 });
   s1.addText("HOVERTECH", { x: 6.95, y: 1.9, w: 2.5, h: 0.45, fontSize: 20, fontFace: "Georgia", color: BRAND.white, bold: true, align: "center", margin: 0 });
   s1.addText("an Etac Company", { x: 6.95, y: 2.38, w: 2.5, h: 0.28, fontSize: 11, fontFace: "Calibri", color: "A8C8D0", italic: true, align: "center", margin: 0 });
   s1.addText("CARETRACK", { x: 6.95, y: 4.8, w: 2.5, h: 0.3, fontSize: 9, fontFace: "Calibri", color: "7CA8B4", align: "center", charSpacing: 4, margin: 0 });
@@ -494,7 +495,7 @@ const pooledOverall = (entries, metrics) => {
   sEnd.addText("HOVERTECH", { x: 0.55, y: 1.8, w: 9.0, h: 0.7, fontSize: 38, fontFace: "Georgia", color: BRAND.white, bold: true, align: "center", margin: 0 });
   sEnd.addText("an Etac Company", { x: 0.55, y: 2.5, w: 9.0, h: 0.4, fontSize: 16, fontFace: "Calibri", color: "A8C8D0", italic: true, align: "center", margin: 0 });
   sEnd.addShape(pres.shapes.RECTANGLE, { x: 3.5, y: 3.05, w: 3.0, h: 0.04, fill: { color: "7CA8B4" }, line: { color: "7CA8B4" } });
-  sEnd.addText("CareTrack · Wound Care Compliance", { x: 0.55, y: 3.22, w: 9.0, h: 0.3, fontSize: 11, fontFace: "Calibri", color: "7CA8B4", align: "center", charSpacing: 2, margin: 0 });
+  sEnd.addText("CareTrack · Bedside Practice Audits", { x: 0.55, y: 3.22, w: 9.0, h: 0.3, fontSize: 11, fontFace: "Calibri", color: "7CA8B4", align: "center", charSpacing: 2, margin: 0 });
 
   const dateStr = new Date().toISOString().slice(0, 10);
   const hospitalSlug = hospitalFilter && hospitalFilter !== "All" ? "_" + hospitalFilter.replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_") : "";

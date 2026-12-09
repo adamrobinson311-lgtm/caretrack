@@ -1,7 +1,7 @@
 {
-  "name": "CareTrack — Wound Care Compliance",
+  "name": "CareTrack — Bedside Practice Audits",
   "short_name": "CareTrack",
-  "description": "HoverTech wound care compliance tracking for clinical teams",
+  "description": "Pressure injury prevention & safe patient handling",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
@@ -62,14 +62,14 @@
     {
       "name": "Log Session",
       "short_name": "Log",
-      "description": "Log a new compliance session",
+      "description": "Log a new audit session",
       "url": "/?tab=log",
       "icons": [{ "src": "/icons/icon-96.png", "sizes": "96x96" }]
     },
     {
       "name": "Dashboard",
       "short_name": "Dashboard",
-      "description": "View compliance dashboard",
+      "description": "View audit dashboard",
       "url": "/?tab=dashboard",
       "icons": [{ "src": "/icons/icon-96.png", "sizes": "96x96" }]
     }

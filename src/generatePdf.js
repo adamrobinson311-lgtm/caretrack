@@ -105,7 +105,7 @@ const addHeader = (doc, pageNum, totalPages, preparedBy = "", headerColor = BRAN
   doc.setFontSize(7);
   doc.text("an Etac Company", 10, 12);
   doc.setFontSize(7);
-  doc.text("CARETRACK · WOUND CARE COMPLIANCE", 80, 9, { align: "center" });
+  doc.text("CARETRACK · BEDSIDE PRACTICE AUDIT", 80, 9, { align: "center" });
 
   // Page number is stamped by stampPageNumbers() once every page exists —
   // the up-front page count missed hospital-comparison overflow pages, bed
@@ -176,19 +176,25 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
   doc.setTextColor(...BRAND.white);
   doc.setFontSize(36);
   doc.setFont("helvetica", "bold");
-  doc.text("Wound Care", 20, 110);
+  doc.text("Bedside Practice", 20, 110);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(32);
   doc.setTextColor(222, 218, 217);
-  doc.text("Compliance Report", 20, 128);
+  doc.text("Audit Report", 20, 128);
+
+  // Tagline (ampersand is WinAnsi-safe)
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(12);
+  doc.setTextColor(168, 200, 208);
+  doc.text("Pressure injury prevention & safe patient handling", 20, 138);
 
   doc.setFillColor(124, 168, 180);
-  doc.rect(20, 138, 60, 0.8, "F");
+  doc.rect(20, 144, 60, 0.8, "F");
 
   doc.setTextColor(168, 200, 208);
   doc.setFontSize(11);
-  doc.text(`Generated ${today}`, 20, 148);
-  doc.text(`${entries.length} units audited${hospitals.length > 1 ? `  ·  ${hospitals.length} facilities` : ""}`, 20, 156);
+  doc.text(`Generated ${today}`, 20, 154);
+  doc.text(`${entries.length} units audited${hospitals.length > 1 ? `  ·  ${hospitals.length} facilities` : ""}`, 20, 162);
 
   // The facility list was a single unwrapped line, so anything past four or
   // five hospitals ran off the right edge of the page. Wrap it to the text
@@ -196,7 +202,7 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
   const listW = 170;          // 20mm left margin to the right accent bar
   const listSize = hospitals.length > 6 ? 9 : 11;
   doc.setFontSize(listSize);
-  let listY = 164;
+  let listY = 170;
   if (hospitals.length === 0) {
     doc.text("All Hospitals", 20, listY);
     listY += 8;
