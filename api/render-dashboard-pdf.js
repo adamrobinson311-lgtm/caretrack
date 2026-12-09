@@ -90,9 +90,10 @@ const buildChartData = (filtered) => filtered.map(e => {
 
 // Build momData (mirrors App.jsx:2266)
 const buildMomData = (filtered) => {
-  const now = new Date();
-  const thisMonth = now.getMonth();
-  const thisYear  = now.getFullYear();
+  // "This month" on the Eastern calendar. The server clock is UTC, so from
+  // 7-8pm ET on the last day of a month, getMonth() was already next month.
+  const [thisYear, thisMonthNum] = easternIsoDate().split("-").map(Number);
+  const thisMonth = thisMonthNum - 1;
   const lastMonth = thisMonth === 0 ? 11 : thisMonth - 1;
   const lastYear  = thisMonth === 0 ? thisYear - 1 : thisYear;
 
@@ -201,7 +202,14 @@ module.exports = async (req, res) => {
 
     // Load all sessions, then filter
     const allSessions = await fetchAllRows(supabase, "sessions", "*");
-    const filtered = filterSessions(allSessions, hospitals, sched.period || "30d");
+    // Oldest first, as the app passes them. generatePdf takes the LAST 20
+    // sessions for the session log and the last 10 for bed detail; fetchAllRows
+    // orders by id (a random UUID), so those were effectively random sessions,
+    // not the most recent.
+    const byDate = (a, b) =>
+      String(a.date || "").localeCompare(String(b.date || "")) ||
+      String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    const filtered = filterSessions(allSessions, hospitals, sched.period || "30d").sort(byDate);
 
     // Load branding for the FIRST hospital in the list (cover/colors).
     // For multi-hospital combined PDFs, we use the first hospital's branding

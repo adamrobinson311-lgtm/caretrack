@@ -107,9 +107,10 @@ const addHeader = (doc, pageNum, totalPages, preparedBy = "", headerColor = BRAN
   doc.setFontSize(7);
   doc.text("CARETRACK · WOUND CARE COMPLIANCE", 80, 9, { align: "center" });
 
-  // Page number
-  doc.setFontSize(7);
-  doc.text(`Page ${pageNum} of ${totalPages}`, 200, 9, { align: "right" });
+  // Page number is stamped by stampPageNumbers() once every page exists —
+  // the up-front page count missed hospital-comparison overflow pages, bed
+  // detail spill-over and AI-summary overflow, so "Page 6 of 6" could sit on
+  // page 9.
 
   // Footer
   doc.setFillColor(...BRAND.light);
@@ -118,6 +119,19 @@ const addHeader = (doc, pageNum, totalPages, preparedBy = "", headerColor = BRAN
   doc.setFontSize(7);
   const today = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
   doc.text(`Generated ${today} · HoverTech CareTrack${preparedBy ? ` · Prepared by ${preparedBy}` : ""}`, 105, 291, { align: "center" });
+};
+
+// Stamp "Page N of M" on every page after the title page, after the document
+// is complete, so the total is always the real page count.
+const stampPageNumbers = (doc) => {
+  const total = doc.getNumberOfPages();
+  for (let i = 2; i <= total; i++) {
+    doc.setPage(i);
+    doc.setTextColor(...BRAND.white);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.text(`Page ${i} of ${total}`, 200, 9, { align: "right" });
+  }
 };
 
 export async function generatePdf(entries, summary = "", returnBase64 = false, hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null, allEntries = []) {
@@ -1170,6 +1184,8 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
     }
 
   }
+
+  stampPageNumbers(doc);
 
   if (returnBase64) {
     return doc.output("datauristring").split(",")[1];

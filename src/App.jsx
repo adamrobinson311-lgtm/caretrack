@@ -7134,6 +7134,10 @@ export default function App() {
                 "Fixed: Excel summary totals now divide to the average shown beside them",
                 "Fixed: PDF and Excel bed detail showed untouched beds as blank instead of their result; all three exports now show YES / NO / N/A per bed and mark not-audited beds",
                 "Export errors now show the actual cause instead of a generic message",
+                "Scheduled report emails now use the same pooled compliance math as the dashboard and the attached PDF, and include the Kaiser and Mayo metrics — the email body previously averaged session percentages and could disagree with its own attachment",
+                "Scheduled report PDFs now show the most recent sessions in the session log and bed detail (they were picking sessions in effectively random order)",
+                "PDF page numbers now count every page — long reports were labelled \"Page 5 of 6\" on page 6 of 9",
+                "If a scheduled report's PDF can't be built, the email still goes out without the attachment instead of being skipped until the next due date",
               ]},
               { version: "4.4", date: "October 2026", badge: null, items: [
                 "Dashboard unit filter now supports multiple units — tap any combination of units to pool them into one view; tap All to clear. Metric cards, trend chart, month-over-month and all exports (PPTX, PDF, Excel) reflect the selection",
