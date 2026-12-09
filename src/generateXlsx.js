@@ -94,10 +94,21 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   // Per-metric summary
   summaryData.push(["METRIC", "AVERAGE", "SESSIONS WITH DATA", "NUMERATOR TOTAL", "DENOMINATOR TOTAL"]);
   summaryMetrics.forEach(m => {
+    // Same inclusion rule as pooledRate(): a session counts only when both
+    // values parse and the denominator is above zero. Using one rule for the
+    // count, the totals and the average means NUMERATOR TOTAL / DENOMINATOR
+    // TOTAL always equals the AVERAGE column a reader sees beside them.
+    // (A `vals` array used to supply the count; it was removed when the
+    // average moved to pooling, which left a ReferenceError that broke every
+    // Excel export.)
+    const withData = entries.filter(e => {
+      const n = parseFloat(e[`${m.id}_num`]), d = parseFloat(e[`${m.id}_den`]);
+      return !isNaN(n) && !isNaN(d) && d > 0;
+    });
     const avg = pooledRate(entries, m.id);
-    const numTotal = entries.reduce((s, e) => s + (parseFloat(e[`${m.id}_num`]) || 0), 0);
-    const denTotal = entries.reduce((s, e) => s + (parseFloat(e[`${m.id}_den`]) || 0), 0);
-    summaryData.push([m.label, avg !== null ? `${avg}%` : "—", vals.length, numTotal, denTotal]);
+    const numTotal = withData.reduce((s, e) => s + parseFloat(e[`${m.id}_num`]), 0);
+    const denTotal = withData.reduce((s, e) => s + parseFloat(e[`${m.id}_den`]), 0);
+    summaryData.push([m.label, avg !== null ? `${avg}%` : "—", withData.length, numTotal, denTotal]);
   });
 
   summaryData.push([]);
