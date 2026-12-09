@@ -1,4 +1,4 @@
-// CareTrack v4.5
+// CareTrack v4.6
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -1483,6 +1483,43 @@ export default function App() {
     return () => clearTimeout(t);
   }, [dbError]);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // ── New-version check (v4.6) ─────────────────────────────────────────────
+  // service-worker.js never changes between deploys, so the browser never sees
+  // an SW update and a long-open tab or installed app keeps running the old
+  // bundle. Instead: compare the main.<hash>.js this page loaded with the one
+  // the live index.html references. Different name = new deploy → banner.
+  // Never reloads on its own, so an unsaved session is never lost.
+  const [updateReady, setUpdateReady] = useState(false);
+  useEffect(() => {
+    const BUNDLE = /\/static\/js\/main\.[\w]+\.js/;
+    const running = [...document.scripts].map(sc => sc.src).find(src => BUNDLE.test(src));
+    if (!running) return;                       // dev server: no hashed bundle
+    const runningName = running.match(BUNDLE)[0];
+    let stopped = false;
+    let lastCheck = 0;
+    const check = async () => {
+      if (stopped || document.visibilityState !== "visible" || !navigator.onLine) return;
+      if (Date.now() - lastCheck < 60 * 1000) return; // at most once a minute
+      lastCheck = Date.now();
+      try {
+        const res = await fetch(`/index.html?v=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const live = (await res.text()).match(BUNDLE);
+        if (live && live[0] !== runningName && !stopped) setUpdateReady(true);
+      } catch { /* offline or blocked — try again next time */ }
+    };
+    const id = setInterval(check, 5 * 60 * 1000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    check();
+    return () => {
+      stopped = true;
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
   const [offlineQueue, setOfflineQueue] = useState(() => {
     try { return JSON.parse(localStorage.getItem("caretrack_offline_queue") || "[]"); } catch { return []; }
   });
@@ -1569,7 +1606,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.5";
+  const CURRENT_VERSION = "4.6";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -3404,6 +3441,28 @@ export default function App() {
       </div>
 
       {dbError && <div onClick={() => setDbError(null)} style={{ background: C.redLight, borderBottom: `1px solid #f0c8c8`, padding: "12px 32px", cursor: "pointer" }} title="Click to dismiss"><div style={{ maxWidth: 1120, margin: "0 auto", fontSize: 13, color: C.red, display: "flex", justifyContent: "space-between", alignItems: "center" }}><span>⚠ {dbError}</span><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, opacity: 0.6 }}>DISMISS ✕</span></div></div>}
+      {updateReady && (
+        <div role="status" style={{ background: C.primaryLight, borderBottom: `1px solid ${C.primary}44`, padding: "10px 16px" }}>
+          <div style={{ maxWidth: 1120, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 13, color: C.ink, flex: "1 1 220px" }}>
+              <strong>A new version of CareTrack is available.</strong>
+              {tab === "log" && (form.hospital || form.location)
+                ? " Save your session first, then reload."
+                : " Reload to get the latest fixes."}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+              <button onClick={() => setUpdateReady(false)}
+                style={{ padding: "8px 12px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.inkMid, fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em", cursor: "pointer" }}>
+                LATER
+              </button>
+              <button onClick={() => window.location.reload()}
+                style={{ padding: "8px 14px", borderRadius: 6, border: "none", background: C.primary, color: "#fff", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", letterSpacing: "0.05em", fontWeight: 600, cursor: "pointer" }}>
+                RELOAD
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {!isOnline && (
         <div style={{ background: "#fdf6e8", borderBottom: `1px solid #e8d4a0`, padding: "10px 32px" }}>
           <div style={{ maxWidth: 1120, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -7124,7 +7183,10 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.5", date: "December 2026", badge: "LATEST", items: [
+              { version: "4.6", date: "December 2026", badge: "LATEST", items: [
+                "CareTrack now tells you when a new version is available — a banner at the top offers Reload, so a tab or installed app left open no longer keeps running old code after an update",
+              ]},
+              { version: "4.5", date: "December 2026", badge: null, items: [
                 "Per Bed: a bed with nothing recorded is now treated as not audited and left out of the totals, the same as an N/A bed [Critical]",
                 "Past Per Bed sessions recalculated: unused bed slots after the last answered bed, and sessions where no bed was answered, no longer count against compliance. Untouched beds between answered beds still count as NO — before ALL NO, leaving a bed untouched was how a fully non-compliant bed was recorded",
                 "Per Bed: new ALL NO button records a bed where nothing was in place in one tap, so a fully non-compliant bed still counts",
