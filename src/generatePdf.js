@@ -1,7 +1,7 @@
 // generatePdf v4.0
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
+import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus.js";
 
 const BRAND = {
   primary:   [79, 110, 119],

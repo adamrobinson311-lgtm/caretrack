@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-import { bedStatus, bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
+import { bedStatus, bedResult, NOT_AUDITED_NOTE } from "./bedStatus.js";
 
 const METRICS = [
   { id: "matt_applied", label: "Matt Applied" },

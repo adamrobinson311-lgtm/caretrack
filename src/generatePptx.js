@@ -1,6 +1,6 @@
 // generatePptx v4.0
 import pptxgen from "pptxgenjs";
-import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
+import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus.js";
 
 export async function generatePptx(entries, summary = "", hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null) {
   const pres = new pptxgen();

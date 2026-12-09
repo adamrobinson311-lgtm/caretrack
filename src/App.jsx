@@ -8,7 +8,7 @@ import { generateXlsx } from "./generateXlsx";
 import { MetricIcon } from "./MetricIcons";
 import AssessmentTab from "./AssessmentTab";
 // Per Bed audit rule (v4.5) — shared with the exports and the backfill SQL.
-import { isBedCounted, isBedNotAudited, countedBeds } from "./bedStatus";
+import { isBedCounted, isBedNotAudited, countedBeds } from "./bedStatus.js";
 
 const ADMIN_EMAILS = ["arobinson@hovertechinternational.com", "edoherty@hovertechinternational.com"];
 
@@ -752,7 +752,10 @@ const METRIC_SHORT = {
 };
 
 const createEmptyBed = (metrics, roomNum) => {
-  const bed = { room: roomNum !== undefined && roomNum !== null ? String(roomNum) : "", na: false };
+  // audit_rule: 2 marks beds created under the v4.5 rule (untouched = not
+  // audited, ALL NO available). backfill_untouched_beds.sql skips sessions
+  // carrying it, so re-running the history backfill never rewrites them.
+  const bed = { room: roomNum !== undefined && roomNum !== null ? String(roomNum) : "", na: false, audit_rule: 2 };
   metrics.forEach(m => { bed[`${m.id}_q`] = "0"; bed[`${m.id}_a`] = "0"; bed[`${m.id}_na`] = false; bed[`${m.id}_touched`] = false; });
   return bed;
 };
