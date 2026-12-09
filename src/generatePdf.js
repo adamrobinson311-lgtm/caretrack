@@ -2,6 +2,7 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus.js";
+import { computeNetworkStats, networkFootnote } from "./networkStats.js";
 
 const BRAND = {
   primary:   [79, 110, 119],
@@ -134,7 +135,7 @@ const stampPageNumbers = (doc) => {
   }
 };
 
-export async function generatePdf(entries, summary = "", returnBase64 = false, hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null, allEntries = []) {
+export async function generatePdf(entries, summary = "", returnBase64 = false, hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null, allEntries = [], fullEntries = null, networkStats = null) {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
   // Apply branding accent colour if provided
@@ -541,7 +542,7 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       doc.setTextColor(...BRAND.inkLight);
       doc.setFontSize(5.5);
       doc.setFont("helvetica", "normal");
-      doc.text(`National avg: ${natl}%`, cx + 4, cy + 34);
+      doc.text(`Network avg: ${natl}%`, cx + 4, cy + 34);
       if (m.avg !== null) {
         const delta = m.avg - natl;
         const dColor = delta >= 0 ? BRAND.green : BRAND.red;
@@ -570,7 +571,7 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       if (!m) return;
       drawCard(m, PAGE_LEFT + idx * (cardW + GAP), curY, cardW);
     });
-    curY += CARD_H + 5;
+    curY += CARD_H + 3.5;
   });
 
   // Legend
@@ -584,6 +585,16 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
     doc.text(label, 22 + i * 64, legendY + 3.5);
   });
 
+  // National network footnote (counts arrive pre-rounded; never exact)
+  const netStats = networkStats || computeNetworkStats(allEntries);
+  const netNote = networkFootnote(netStats);
+  doc.setFillColor(...BRAND.inkLight);
+  doc.rect(14.6, legendY + 7.3, 0.8, 3.4, "F");
+  doc.setTextColor(...BRAND.inkLight);
+  doc.setFontSize(7);
+  doc.setFont("helvetica", "normal");
+  doc.text(doc.splitTextToSize(netNote, PAGE_W - 6), 18, legendY + 10);
+
   // ── KAISER SHELF ──────────────────────────────────────────────────────────
   if (hasKaiser) {
     const kaiserEntries = entries.filter(e => isKaiser(e.hospital));
@@ -591,7 +602,7 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       return { ...m, avg: pooledRate(kaiserEntries, m.id) };
     });
 
-    const shelfY = legendY + 10;
+    const shelfY = legendY + 16;
     const SHELF_H = 42;
     const SHELF_CARD_H = 28;
 

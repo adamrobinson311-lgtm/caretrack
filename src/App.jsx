@@ -1,4 +1,4 @@
-// CareTrack v4.6
+// CareTrack v4.7
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -9,6 +9,7 @@ import { MetricIcon } from "./MetricIcons";
 import AssessmentTab from "./AssessmentTab";
 // Per Bed audit rule (v4.5) — shared with the exports and the backfill SQL.
 import { isBedCounted, isBedNotAudited, countedBeds } from "./bedStatus.js";
+import { NETWORK_LABEL, networkFootnote } from "./networkStats.js";
 
 const ADMIN_EMAILS = ["arobinson@hovertechinternational.com", "edoherty@hovertechinternational.com"];
 
@@ -1471,6 +1472,7 @@ export default function App() {
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [allEntries, setAllEntries] = useState([]); // metric-only, for national avg
+  const [networkStats, setNetworkStats] = useState(null); // rounded hospital/unit/audit counts (server-side)
   const [allEntriesFull, setAllEntriesFull] = useState([]); // admin only, full data
   const [dbError, setDbError] = useState(null);
 
@@ -1606,7 +1608,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.6";
+  const CURRENT_VERSION = "4.7";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -2193,6 +2195,12 @@ export default function App() {
       if (allErr) setDbError("Some session data failed to load — totals may be incomplete. Reload to retry.");
       setAllEntries(allData || []);
 
+      // De-identified network size — rounded in the database, exact counts never sent
+      try {
+        const { data: netData, error: netErr } = await supabase.rpc("network_benchmark");
+        if (!netErr && netData && netData.hospitals) setNetworkStats(netData);
+      } catch (_) { /* counts are optional — footnote falls back to generic wording */ }
+
       // Admins get all sessions + audit log + user profiles
       if (isAdminUser) {
         const { data: adminData, error: adminErr } = await fetchAllRows(() => supabase.from("sessions").select("*").order("created_at", { ascending: true }));
@@ -2588,7 +2596,7 @@ export default function App() {
     const enriched = { ...row };
     METRICS.forEach(m => {
       if (selectedMetrics.includes(m.id)) {
-        enriched[`${m.label} (National)`] = nationalAvgByMetric[m.label];
+        enriched[`${m.label} (Network avg)`] = nationalAvgByMetric[m.label];
       }
     });
     return enriched;
@@ -2967,7 +2975,7 @@ export default function App() {
       const fullSourceForMom = (isAdmin || isVP) && allEntriesFull && allEntriesFull.length > 0
         ? allEntriesFull
         : proxyEntries;
-      await generatePdf(filteredDashboard, summary, false, exportLabel, user?.user_metadata?.full_name || user?.email || "", brandingWithLogo, chartData, momData, allEntries, fullSourceForMom);
+      await generatePdf(filteredDashboard, summary, false, exportLabel, user?.user_metadata?.full_name || user?.email || "", brandingWithLogo, chartData, momData, allEntries, fullSourceForMom, networkStats);
       localStorage.setItem("caretrack_exported", "true");
     } catch (e) { console.error("PDF export failed:", e); alert(`PDF export failed: ${e?.message || e}`); }
     setExportingPdf(false);
@@ -4069,7 +4077,7 @@ export default function App() {
                       {showNational && (
                         <div style={{ marginTop: 8, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                           <div style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight }}>
-                            National avg: <span style={{ color: C.ink }}>{m.national}%</span>
+                            Network avg: <span style={{ color: C.ink }}>{m.national}%</span>
                           </div>
                           {diff !== null && (
                             <div style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600, color: diff >= 0 ? C.green : C.red }}>
@@ -4080,7 +4088,7 @@ export default function App() {
                       )}
                       {!showNational && m.national !== null && (
                         <div style={{ marginTop: 8, fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkFaint }}>
-                          National avg: {m.national}%
+                          Network avg: {m.national}%
                         </div>
                       )}
                     </div>
@@ -4089,6 +4097,12 @@ export default function App() {
                     </div>
                   );
                 })}
+                {avgByMetric.some(m => m.national !== null) && (
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8, margin: "-6px 0 20px", padding: "0 2px", fontSize: 11, color: C.inkLight, lineHeight: 1.5 }}>
+                    <div style={{ width: 2, height: 10, background: C.inkLight, borderRadius: 1, marginTop: 4, flexShrink: 0 }} />
+                    <div>{networkFootnote(networkStats)}</div>
+                  </div>
+                )}
                 {/* Hidden metrics restore bar */}
                 {hiddenMetrics.length > 0 && (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20, padding: "8px 14px", background: C.surfaceAlt, borderRadius: 8, flexWrap: "wrap" }}>
@@ -4199,7 +4213,7 @@ export default function App() {
                           <Tooltip content={<CustomTooltip />} />
                           {METRICS.map((m, i) => selectedMetrics.includes(m.id) && <Line key={m.id} type="monotone" dataKey={m.label} stroke={LINE_COLORS[i]} strokeWidth={2} dot={{ fill: LINE_COLORS[i], r: 3 }} activeDot={{ r: 5 }} connectNulls />)}
                           {METRICS.map((m, i) => selectedMetrics.includes(m.id) && nationalAvgByMetric[m.label] !== null && (
-                            <Line key={`${m.id}-national`} type="monotone" dataKey={`${m.label} (National)`} stroke={LINE_COLORS[i]} strokeWidth={1.5} strokeDasharray="5 4" dot={false} activeDot={false} connectNulls legendType="none" />
+                            <Line key={`${m.id}-national`} type="monotone" dataKey={`${m.label} (Network avg)`} stroke={LINE_COLORS[i]} strokeWidth={1.5} strokeDasharray="5 4" dot={false} activeDot={false} connectNulls legendType="none" />
                           ))}
                         </LineChart>
                       </ResponsiveContainer>
@@ -4210,7 +4224,7 @@ export default function App() {
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <svg width="24" height="10"><line x1="0" y1="5" x2="24" y2="5" stroke={C.inkLight} strokeWidth="1.5" strokeDasharray="5 4" /></svg>
-                          <span style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight }}>National average</span>
+                          <span style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight }}>{NETWORK_LABEL}{networkStats?.hospitals ? ` (${networkStats.hospitals} hospitals)` : ""}</span>
                         </div>
                       </div>
                     </div>
@@ -4960,8 +4974,7 @@ export default function App() {
                             <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 8 }}>{bucket.label.toUpperCase()}</div>
                             <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(bucketMetrics.length, 4)}, 1fr)`, gap: 10 }} className="metric-grid">
                               {bucketMetrics.map(m => {
-                                const natVals = allEntries.map(e => pct(e[`${m.id}_num`], e[`${m.id}_den`])).filter(v => v !== null);
-                                const natAvg = natVals.length ? Math.round(natVals.reduce((a,b)=>a+b,0)/natVals.length) : null;
+                                const natAvg = pooledRate(allEntries, m.id);
                                 return (
                                 <div key={m.id} style={{ background: m.avg !== null ? (m.avg >= 90 ? C.greenLight : m.avg >= 70 ? C.amberLight : C.redLight) : C.bg, border: `1px solid ${m.avg !== null ? pctColor(m.avg) + "44" : C.border}`, borderRadius: 10, padding: "14px 16px" }}>
                                   <div style={{ fontSize: 11, color: C.inkLight, lineHeight: 1.4, marginBottom: 8 }}>{m.label}</div>
@@ -4971,7 +4984,7 @@ export default function App() {
                                   </div>
                                   {natAvg !== null && (
                                     <div style={{ marginTop: 6, fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkFaint }}>
-                                      National avg: {natAvg}%
+                                      Network avg: {natAvg}%
                                       {m.avg !== null && <span style={{ marginLeft: 6, fontWeight: 600, color: m.avg >= natAvg ? C.green : C.red }}>{m.avg >= natAvg ? "▲" : "▼"}{Math.abs(m.avg - natAvg)}%</span>}
                                     </div>
                                   )}
@@ -7183,7 +7196,11 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.6", date: "December 2026", badge: "LATEST", items: [
+              { version: "4.7", date: "December 2026", badge: "LATEST", items: [
+                "\"National average\" is now the National network average, with a note on the Dashboard and in PDF reports explaining it pools results from all participating hospitals nationwide, with rounded hospital, unit and audit counts",
+                "Performers: the network average is now pooled across all audits, matching the Dashboard",
+              ]},
+              { version: "4.6", date: "December 2026", badge: null, items: [
                 "CareTrack is now described as Bedside Practice Audits — covering pressure injury prevention and safe patient handling — across the app, reports and exports",
                 "CareTrack now tells you when a new version is available — a banner at the top offers Reload, so a tab or installed app left open no longer keeps running old code after an update",
               ]},
