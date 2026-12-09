@@ -1,6 +1,7 @@
 // generatePdf v4.0
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
 
 const BRAND = {
   primary:   [79, 110, 119],
@@ -859,51 +860,26 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
     doc.setFontSize(9);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(...BRAND.inkLight);
-    doc.text("Sessions recorded using Per Bed mode — individual bed data", 14, 42);
+    doc.text("Sessions recorded using Per Bed mode — individual bed results", 14, 42);
 
-    // Flatten all beds from all bed-entry sessions into one table
+    // Flatten all beds from all bed-entry sessions into one table.
+    // Each cell is the bed's own YES / NO / N/A — not a per-bed % from _a/_q,
+    // which showed untapped metrics as blank while the totals counted them NO.
     const bedRows = [];
     bedEntries.forEach(e => {
       const dateStr = e.created_at
         ? new Date(e.created_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
         : e.date;
       e.bed_data.forEach((bed, idx) => {
-        if (bed.na) {
-          bedRows.push([dateStr, e.hospital || "—", e.location || "—", String(idx + 1), bed.room || String(idx + 1),
-            ...summaryMetrics.map(() => "N/A")]);
-        } else {
-          bedRows.push([
-            dateStr, e.hospital || "—", e.location || "—", String(idx + 1), bed.room || String(idx + 1),
-            ...summaryMetrics.map(m => {
-              if (bed[`${m.id}_na`]) return "N/A";
-              const q = parseInt(bed[`${m.id}_q`]) || 0;
-              const a = parseInt(bed[`${m.id}_a`]) || 0;
-              return q > 0 ? `${Math.round((a / q) * 100)}%` : "—";
-            }),
-          ]);
-        }
+        bedRows.push([
+          dateStr, e.hospital || "—", e.location || "—", String(idx + 1), pdfSafe(bed.room || String(idx + 1)),
+          ...summaryMetrics.map(m => bedResult(bed, m.id) ?? ""),
+        ]);
       });
     });
 
     const bedHead = [["Date", "Hospital", "Location", "Bed", "Room",
       ...summaryMetrics.map(m => m.label.replace("Turning & Repositioning", "Turning").replace("Matt Applied Properly", "Matt Prop.").replace("Proper Wedge Offloading", "Offloading").replace("Air Supply in Room", "Air Supply").replace("Wedges in Room", "Wdg Room").replace("Wedges Applied", "Wdg App.").replace("Matt Applied", "Matt App.").replace("Air Used to Reposition Patient", "Air Repos.").replace("Heel Boots", "Heel Boots").replace("Turn Clock", "Trn Clock"))]];
-
-    // Build color lookup for bed rows
-    const bedColorData = [];
-    bedEntries.forEach(e => {
-      e.bed_data.forEach((bed) => {
-        if (bed.na) {
-          bedColorData.push(summaryMetrics.map(() => null));
-        } else {
-          bedColorData.push(summaryMetrics.map(m => {
-            if (bed[`${m.id}_na`]) return null;
-            const q = parseInt(bed[`${m.id}_q`]) || 0;
-            const a = parseInt(bed[`${m.id}_a`]) || 0;
-            return q > 0 ? Math.round((a / q) * 100) : null;
-          }));
-        }
-      });
-    });
 
     // Dynamic metric column widths: 18+22+16+8+12 = 76mm fixed, remaining split among metrics
     const bedFixedW = 76;
@@ -928,15 +904,14 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       theme: "plain",
       didDrawCell: (data) => {
         if (data.section !== "body" || data.column.index < BED_METRIC_OFFSET) return;
-        const absIdx = data.row.dataIndex ?? data.row.index;
         const mIdx = data.column.index - BED_METRIC_OFFSET;
         if (mIdx >= summaryMetrics.length) return;
-        const pVal = bedColorData[absIdx]?.[mIdx];
+        const val = String(data.cell.raw || "");
         const fc = data.cell.styles.fillColor;
         doc.setFillColor(...(Array.isArray(fc) ? fc : BRAND.white));
         doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height, "F");
-        if (pVal !== null) {
-          doc.setTextColor(...pctColor(pVal));
+        if (val === "YES" || val === "NO") {
+          doc.setTextColor(...(val === "YES" ? BRAND.green : BRAND.red));
           doc.setFont("helvetica", "bold");
         } else {
           doc.setTextColor(...BRAND.inkLight);
@@ -949,6 +924,11 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
         doc.setFont("helvetica", "normal");
       },
     });
+    doc.setFontSize(7);
+    doc.setTextColor(...BRAND.inkLight);
+    doc.setFont("helvetica", "italic");
+    // Static text; the em dash is WinAnsi and renders like the other "—" cells.
+    doc.text(NOT_AUDITED_NOTE, 14, Math.min(doc.lastAutoTable.finalY + 5, 280));
   }
 
   // ── PAGE 4/5: HOSPITAL COMPARISON (if multiple) ───────────────────────────

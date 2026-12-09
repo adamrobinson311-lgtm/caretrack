@@ -1,4 +1,4 @@
-// CareTrack v4.1
+// CareTrack v4.5
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -7,6 +7,8 @@ import { generatePdf } from "./generatePdf";
 import { generateXlsx } from "./generateXlsx";
 import { MetricIcon } from "./MetricIcons";
 import AssessmentTab from "./AssessmentTab";
+// Per Bed audit rule (v4.5) — shared with the exports and the backfill SQL.
+import { isBedCounted, isBedNotAudited, countedBeds } from "./bedStatus";
 
 const ADMIN_EMAILS = ["arobinson@hovertechinternational.com", "edoherty@hovertechinternational.com"];
 
@@ -781,9 +783,28 @@ const BedGrid = ({ metrics, beds, onChange, onAddBed, onRemoveBed, hospital = ""
     onChange(updated);
   };
 
-  // Per-metric totals — eligible bed count as denominator, YES taps as numerator
+  // Records an audited bed where nothing was in place. Without this, a bed the
+  // rep leaves untapped is treated as not audited and drops out of the totals.
+  const markAllNo = () => {
+    const updated = beds.map((b, i) => {
+      if (i !== safeIdx) return b;
+      const next = { ...b };
+      metrics.forEach(m => {
+        if (next[`${m.id}_na`]) return;
+        next[`${m.id}_touched`] = true;
+        next[`${m.id}_q`] = "1";
+        next[`${m.id}_a`] = "0";
+      });
+      return next;
+    });
+    onChange(updated);
+  };
+
+  // Per-metric totals — eligible bed count as denominator, YES taps as numerator.
+  // Beds with nothing recorded are excluded, like N/A beds (see isBedCounted).
   const totals = {};
-  const activeBeds = beds.filter(b => !b.na);
+  const activeBeds = beds.filter(isBedCounted);
+  const notAuditedCount = beds.filter(isBedNotAudited).length;
   metrics.forEach(m => {
     const eligible = activeBeds.filter(b => !b[`${m.id}_na`]);
     totals[`${m.id}_q`] = eligible.length;
@@ -895,8 +916,9 @@ const BedGrid = ({ metrics, beds, onChange, onAddBed, onRemoveBed, hospital = ""
       <div style={{ background: C.surface, border: `1px solid ${isNa ? C.border : C.primary + "44"}`, borderRadius: 14, overflow: "hidden", opacity: isNa ? 0.6 : 1, transition: "opacity 0.2s" }}>
 
         {/* Card header */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", background: C.primaryLight, borderBottom: `1px solid ${C.primary}22` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "12px 16px", background: C.primaryLight, borderBottom: `1px solid ${C.primary}22` }}>
+          {/* Wraps on narrow phones now that ALL NO sits beside N/A. */}
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", rowGap: 8, minWidth: 0 }}>
             <span style={{ fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.primary, letterSpacing: "0.08em" }}>ROOM / BED</span>
             <input type="text" value={bed.room || ""} placeholder={String(safeIdx + 1)}
               onChange={e => updateCell("room", e.target.value)}
@@ -911,6 +933,12 @@ const BedGrid = ({ metrics, beds, onChange, onAddBed, onRemoveBed, hospital = ""
               style={{ padding: "4px 10px", borderRadius: 6, border: `1px solid ${isNa ? C.amber : C.border}`, background: isNa ? C.amberLight : "none", fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: isNa ? C.amber : C.inkLight, cursor: "pointer", letterSpacing: "0.05em", fontWeight: isNa ? 700 : 400, transition: "all 0.15s" }}>
               {isNa ? "✓ N/A" : "N/A"}
             </button>
+            {!isNa && (
+              <button onClick={markAllNo} title="Mark every metric NO for this bed"
+                style={{ padding: "4px 10px", borderRadius: 6, border: `1px solid ${C.red}44`, background: "none", fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: C.red, cursor: "pointer", letterSpacing: "0.05em", whiteSpace: "nowrap" }}>
+                ALL NO
+              </button>
+            )}
           </div>
           <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.06em" }}>{safeIdx + 1} of {beds.length}</span>
         </div>
@@ -1004,7 +1032,10 @@ const BedGrid = ({ metrics, beds, onChange, onAddBed, onRemoveBed, hospital = ""
       <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 16px" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
           <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: C.primary, letterSpacing: "0.1em", fontWeight: 600 }}>ALL BEDS — TOTALS</div>
-          {beds.some(b => b.na) && <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: C.amber, letterSpacing: "0.06em" }}>{beds.filter(b => b.na).length} N/A EXCLUDED</div>}
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+            {beds.some(b => b.na) && <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: C.amber, letterSpacing: "0.06em" }}>{beds.filter(b => b.na).length} N/A EXCLUDED</div>}
+            {notAuditedCount > 0 && <div style={{ fontSize: 9, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.06em" }}>{notAuditedCount} NOT AUDITED — EXCLUDED</div>}
+          </div>
         </div>
         {getBuckets(hospital).map(bucket => {
           const bucketMetrics = metrics.filter(m => bucket.ids.includes(m.id));
@@ -1535,7 +1566,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.4";
+  const CURRENT_VERSION = "4.5";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -1734,7 +1765,7 @@ export default function App() {
     setExportingXlsx(true);
     try {
       generateXlsx(filteredDashboard, exportLabel, user?.user_metadata?.full_name || user?.email || "");
-    } catch (e) { alert("Excel export failed. Please try again."); }
+    } catch (e) { console.error("Excel export failed:", e); alert(`Excel export failed: ${e?.message || e}`); }
     setExportingXlsx(false);
   };
 
@@ -2213,12 +2244,12 @@ export default function App() {
   // Auto-sum bed grid values into the form's metric fields
   // Denominator = beds that are NOT marked N/A (entire bed or per-metric).
   // Numerator = beds where the rep tapped YES.
-  // Untouched beds count as NO — they visually appear as NO in the grid
-  // (red ✗ default) and reps treat that as their answer.
+  // Beds with nothing recorded are excluded like N/A beds (v4.5); on an audited
+  // bed, an untouched metric still counts as NO. See isBedCounted.
   useEffect(() => {
     if (inputMode !== "grid" || bedGrid.length === 0) return;
     const activeMetrics = getMetrics(form.hospital);
-    const activeBeds2 = bedGrid.filter(b => !b.na);
+    const activeBeds2 = bedGrid.filter(isBedCounted);
     const updates = {};
     activeMetrics.forEach(m => {
       const eligible = activeBeds2.filter(b => !b[`${m.id}_na`]);
@@ -2866,7 +2897,7 @@ export default function App() {
 
   const handleExport = async () => {
     setExporting(true);
-    try { await generatePptx(filteredDashboard, summary, exportLabel, user?.user_metadata?.full_name || user?.email || "", activeBranding, chartData, momData); localStorage.setItem("caretrack_exported", "true"); } catch (e) { alert("PowerPoint export failed. Please try again."); }
+    try { await generatePptx(filteredDashboard, summary, exportLabel, user?.user_metadata?.full_name || user?.email || "", activeBranding, chartData, momData); localStorage.setItem("caretrack_exported", "true"); } catch (e) { console.error("PowerPoint export failed:", e); alert(`PowerPoint export failed: ${e?.message || e}`); }
     setExporting(false);
   };
 
@@ -2898,7 +2929,7 @@ export default function App() {
         : proxyEntries;
       await generatePdf(filteredDashboard, summary, false, exportLabel, user?.user_metadata?.full_name || user?.email || "", brandingWithLogo, chartData, momData, allEntries, fullSourceForMom);
       localStorage.setItem("caretrack_exported", "true");
-    } catch (e) { alert("PDF export failed. Please try again."); }
+    } catch (e) { console.error("PDF export failed:", e); alert(`PDF export failed: ${e?.message || e}`); }
     setExportingPdf(false);
   };
 
@@ -3928,7 +3959,7 @@ export default function App() {
                   const ytdHospitals = new Set(ytdEntries.map(e => e.hospital).filter(Boolean)).size;
                   const ytdAvg = pooledOverall(ytdEntries, METRICS);
                   const ytdBeds = ytdEntries.reduce((sum, e) => {
-                    if (e.bed_data && e.bed_data.length > 0) return sum + e.bed_data.length;
+                    if (e.bed_data && e.bed_data.length > 0) return sum + countedBeds(e.bed_data);
                     return sum + (parseInt(e.matt_applied_den) || 0);
                   }, 0);
                   return (
@@ -4768,7 +4799,7 @@ export default function App() {
                   };
 
                   const bedsAudited = (sessions) => sessions.reduce((sum, e) => {
-                    if (e.bed_data && e.bed_data.length > 0) return sum + e.bed_data.length;
+                    if (e.bed_data && e.bed_data.length > 0) return sum + countedBeds(e.bed_data);
                     return sum + (parseInt(e.matt_applied_den) || 0);
                   }, 0);
 
@@ -7032,8 +7063,8 @@ export default function App() {
                   <button disabled={practiceSaving} onClick={async () => {
                     const metricTotals = {};
                     METRICS.forEach(m => {
-                      const active = practiceBedGrid.filter(b => !b.na && !b[`${m.id}_na`]);
-                      // Denominator = all eligible beds (untouched counts as NO).
+                      const active = practiceBedGrid.filter(b => isBedCounted(b) && !b[`${m.id}_na`]);
+                      // Denominator = audited, eligible beds (same rule as BedGrid).
                       metricTotals[`${m.id}_den`] = active.length || null;
                       metricTotals[`${m.id}_num`] = active.reduce((s, b) => s + (b[`${m.id}_a`] === "1" || b[`${m.id}_a`] === 1 ? 1 : 0), 0) || null;
                     });
@@ -7090,7 +7121,17 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.4", date: "October 2026", badge: "LATEST", items: [
+              { version: "4.5", date: "December 2026", badge: "LATEST", items: [
+                "Per Bed: a bed with nothing recorded is now treated as not audited and left out of the totals, the same as an N/A bed. Past Per Bed sessions were recalculated under this rule [Critical]",
+                "Per Bed: new ALL NO button records a bed where nothing was in place in one tap, so a fully non-compliant bed still counts",
+                "Per Bed totals strip now shows how many beds are not audited and excluded",
+                "PT Beds Audited now counts only beds that fed at least one metric — N/A beds, beds with every metric N/A, and not-audited beds are left out",
+                "Fixed: Excel export failed for every user [Critical]",
+                "Fixed: Excel summary totals now divide to the average shown beside them",
+                "Fixed: PDF and Excel bed detail showed untouched beds as blank instead of their result; all three exports now show YES / NO / N/A per bed and mark not-audited beds",
+                "Export errors now show the actual cause instead of a generic message",
+              ]},
+              { version: "4.4", date: "October 2026", badge: null, items: [
                 "Dashboard unit filter now supports multiple units — tap any combination of units to pool them into one view; tap All to clear. Metric cards, trend chart, month-over-month and all exports (PPTX, PDF, Excel) reflect the selection",
                 "Exports name the units in the report title and filename when a unit selection is active",
                 "Fixed: a unit selected on the Dashboard was also silently filtering the History tab",

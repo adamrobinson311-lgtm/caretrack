@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { bedStatus, bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
 
 const METRICS = [
   { id: "matt_applied", label: "Matt Applied" },
@@ -181,31 +182,29 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   XLSX.utils.book_append_sheet(wb, sessionsSheet, "Raw Sessions");
 
   // ── SHEET 3: PER BED DETAIL (if any sessions have bed_data) ─────────────
+  // One YES / NO / N/A per bed per metric, read from the bed's own answer.
+  // The old layout derived a per-bed % from _a/_q, and _q stays "0" until a
+  // tap, so untapped metrics showed blank even though the session total
+  // counted them as NO. Status column marks beds excluded from totals.
   const bedEntries = entries.filter(e => e.bed_data && Array.isArray(e.bed_data) && e.bed_data.length > 0);
   if (bedEntries.length > 0) {
     const allSessionMetrics = [...new Set(bedEntries.flatMap(e => getMetrics(e.hospital).map(m => m.id)))];
-    const metaLabels = allSessionMetrics.flatMap(id => {
-      const m = [...METRICS, ...MAYO_METRICS, ...KAISER_METRICS, ...KAISER_SOUTH_SAC_METRICS].find(x => x.id === id);
-      const label = m ? m.label : id;
-      return [`${label} (Qual)`, `${label} (Adh)`, `${label} (%)`];
-    });
-    const bedHeaders = ["Date", "Hospital", "Location", "Bed #", "Room", "Bed N/A", ...metaLabels];
+    const allDefs = [...METRICS, ...MAYO_METRICS, ...KAISER_METRICS, ...KAISER_SOUTH_SAC_METRICS];
+    const metricLabels = allSessionMetrics.map(id => (allDefs.find(x => x.id === id) || { label: id }).label);
+    const bedHeaders = ["Date", "Hospital", "Location", "Bed #", "Room", "Status", ...metricLabels];
     const bedRows = [];
     bedEntries.forEach(e => {
       e.bed_data.forEach((bed, idx) => {
-        const metricCols = allSessionMetrics.flatMap(id => {
-          if (bed.na) return ["N/A", "N/A", "N/A"];
-          const q = parseFloat(bed[`${id}_q`]) || 0;
-          const a = parseFloat(bed[`${id}_a`]) || 0;
-          if (bed[`${id}_na`]) return ["N/A", "N/A", "N/A"];
-          const p = q > 0 ? Math.round((a / q) * 100) : null;
-          return [q || "", a || "", p !== null ? `${p}%` : "—"];
-        });
-        bedRows.push([e.date || "", e.hospital || "", e.location || "", idx + 1, bed.room || "", bed.na ? "Yes" : "No", ...metricCols]);
+        bedRows.push([
+          e.date || "", e.hospital || "", e.location || "", idx + 1, bed.room || "", bedStatus(bed),
+          ...allSessionMetrics.map(id => bedResult(bed, id) ?? ""),
+        ]);
       });
     });
+    bedRows.push([]);
+    bedRows.push([`Status "Not audited": ${NOT_AUDITED_NOTE}`]);
     const bedSheet = XLSX.utils.aoa_to_sheet([bedHeaders, ...bedRows]);
-    bedSheet["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 18 }, { wch: 7 }, { wch: 10 }, { wch: 8 }, ...metaLabels.map(() => ({ wch: 10 }))];
+    bedSheet["!cols"] = [{ wch: 12 }, { wch: 28 }, { wch: 18 }, { wch: 7 }, { wch: 10 }, { wch: 12 }, ...metricLabels.map(() => ({ wch: 14 }))];
     bedSheet["!freeze"] = { xSplit: "0", ySplit: "1", topLeftCell: "A2", activePane: "bottomLeft" };
     XLSX.utils.book_append_sheet(wb, bedSheet, "Per Bed Detail");
   }

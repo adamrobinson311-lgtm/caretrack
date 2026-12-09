@@ -1,5 +1,6 @@
 // generatePptx v4.0
 import pptxgen from "pptxgenjs";
+import { bedResult, NOT_AUDITED_NOTE } from "./bedStatus";
 
 export async function generatePptx(entries, summary = "", hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null) {
   const pres = new pptxgen();
@@ -391,7 +392,8 @@ const pooledOverall = (entries, metrics) => {
       { label: "Matt Compliance",  ids: ["matt_applied", "matt_proper"],                         single: false },
       { label: "Wedge Compliance", ids: ["wedges_in_room", "wedges_applied", "wedge_offload"],   single: false },
       { label: "Air Supply",       ids: ["air_supply"],                                          single: true  },
-      { label: "Kaiser Metrics",   ids: ["heel_boots", "turn_clock"],                            single: false },
+      { label: "Air Repositioning", ids: ["air_reposition"],                                     single: true  },
+      { label: "Kaiser Metrics",   ids: ["heel_boots", "turn_clock", "air_supply_connected"],    single: false },
     ];
     const orderedBedMetrics = BED_BUCKETS.flatMap(b =>
       b.ids.filter(id => bedEntries.some(e => e.bed_data.some(bed => bed[`${id}_a`] !== undefined || bed[`${id}_na`] !== undefined)))
@@ -401,6 +403,7 @@ const pooledOverall = (entries, metrics) => {
       matt_applied: "Matt\nApp.", wedges_applied: "Wdg\nApp.", turning_criteria: "Turn\nProt.",
       matt_proper: "Matt\nProp.", wedges_in_room: "Wdg\nRoom", wedge_offload: "Offload",
       air_supply: "Air\nSupply", heel_boots: "Heel\nBoots", turn_clock: "Trn\nClock",
+      air_reposition: "Air\nRepos.", air_supply_connected: "Air\nConn.",
     };
 
     const fixedW = [1.0, 0.85, 0.38, 0.52];
@@ -437,14 +440,12 @@ const pooledOverall = (entries, metrics) => {
       const bedTableRows = slideRows.map(({ bed, idx, dateStr, location, isFirst }, ri) => {
         const rowBg = ri % 2 === 0 ? BRAND.white : "F0EDEA";
         const metricCells = orderedBedMetrics.map(id => {
-          let val = "—"; let color = BRAND.inkLight; let fill = rowBg; let bold = false;
-          if (bed.na) { val = "N/A"; }
-          else if (bed[`${id}_na`]) { val = "N/A"; }
-          else {
-            const a = bed[`${id}_a`];
-            if (a === "1" || a === 1) { val = "YES"; color = BRAND.green; fill = "E8F4EE"; bold = true; }
-            else if (a === "0" || a === 0) { val = "NO"; color = BRAND.red; fill = "FDE8E8"; bold = true; }
-          }
+          // Shared rule: a bed with nothing recorded is "—" (not audited) rather
+          // than NO, matching the session totals and the PDF / Excel exports.
+          const r = bedResult(bed, id);
+          let val = r ?? ""; let color = BRAND.inkLight; let fill = rowBg; let bold = false;
+          if (r === "YES") { color = BRAND.green; fill = "E8F4EE"; bold = true; }
+          else if (r === "NO") { color = BRAND.red; fill = "FDE8E8"; bold = true; }
           return { text: val, options: { fill: { color: fill }, color, fontSize: 7, fontFace: "Calibri", align: "center", bold } };
         });
         return [
@@ -463,10 +464,11 @@ const pooledOverall = (entries, metrics) => {
       });
 
       // Footer
-      const footerY = tableStartY + headerH + (slideRows.length * rowH) + 0.08;
       sBed.addText(
-        `Beds ${slideIdx * ROWS_PER_SLIDE + 1}–${Math.min((slideIdx + 1) * ROWS_PER_SLIDE, allBedRows.length)} of ${allBedRows.length}`,
-        { x: 0.38, y: Math.min(footerY, 5.38), w: 9.3, h: 0.2, fontSize: 8, fontFace: "Calibri", color: BRAND.inkLight, italic: true, margin: 0 }
+        `Beds ${slideIdx * ROWS_PER_SLIDE + 1}–${Math.min((slideIdx + 1) * ROWS_PER_SLIDE, allBedRows.length)} of ${allBedRows.length}   ·   ${NOT_AUDITED_NOTE}`,
+        // Pinned to the slide bottom: rows render taller than rowH once cell
+        // text wraps, so a position computed from rowH landed on the table.
+        { x: 0.38, y: 5.36, w: 9.3, h: 0.2, fontSize: 8, fontFace: "Calibri", color: BRAND.inkLight, italic: true, margin: 0 }
       );
     }
   }
