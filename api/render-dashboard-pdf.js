@@ -260,7 +260,9 @@ module.exports = async (req, res) => {
       chartData,
       momData,
       allSessions,           // allEntries (for national avg)
-      filtered               // fullEntries (for per-hospital MoM)
+      filtered,              // fullEntries (for per-hospital MoM)
+      null,                  // networkStats — computed from allSessions inside generatePdf
+      allSessions.filter(e => hospitals.includes(e.hospital))  // trendEntries (12-month trend, ignores period)
     );
 
     return res.status(200).json({

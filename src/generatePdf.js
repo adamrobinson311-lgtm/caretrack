@@ -135,7 +135,7 @@ const stampPageNumbers = (doc) => {
   }
 };
 
-export async function generatePdf(entries, summary = "", returnBase64 = false, hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null, allEntries = [], fullEntries = null, networkStats = null) {
+export async function generatePdf(entries, summary = "", returnBase64 = false, hospitalFilter = "", preparedBy = "", branding = null, chartData = [], mom = null, allEntries = [], fullEntries = null, networkStats = null, trendEntries = null) {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
   // Apply branding accent colour if provided
@@ -654,6 +654,162 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
     });
   }
 
+  // ── PAGE 3: HOSPITAL COMPARISON (if multiple) — right after the summary ───────────────────────────
+  let pageNum = (mom?.hasData ? 1 : 0) + (hasBedData ? 5 : 4);
+  if (hospitals.length > 1) {
+    doc.addPage();
+    addHeader(doc, pageNum, totalPages, preparedBy, brandHeader);
+    pageNum++;
+
+    doc.setFillColor(...BRAND.bg);
+    doc.rect(0, 14, 210, 283, "F");
+
+    doc.setTextColor(...brandHeader);
+    doc.setFontSize(7);
+    doc.setFont("helvetica", "bold");
+    doc.text("HOSPITAL COMPARISON", 14, 24);
+
+    doc.setTextColor(...BRAND.ink);
+    doc.setFontSize(20);
+    doc.text("Performance by Hospital", 14, 35);
+
+    const hospitalData = hospitals.map(h => {
+      const hEntries = entries.filter(e => e.hospital === h);
+      const hMetrics = getMetrics(h);
+      return {
+        hospital: h,
+        sessions: hEntries.length,
+        metrics: summaryMetrics.map(m => {
+          if (!hMetrics.find(x => x.id === m.id)) return null;
+          return pooledRate(hEntries, m.id);
+        }),
+        overall: (() => {
+          return pooledOverall(hEntries, hMetrics);
+        })()
+      };
+    });
+
+    // ── Shared-prefix detection ─────────────────────────────────────────────
+    // When every facility begins with the same word(s) — "Kaiser ..." across a
+    // whole IDN — those words consume column width without distinguishing
+    // anything. Strip them for display and note it under the title.
+    const nameWords = hospitals.map(h => String(h).trim().split(/\s+/));
+    let prefixLen = 0;
+    while (
+      prefixLen < Math.min(...nameWords.map(w => w.length)) - 1 &&
+      nameWords.every(w => w[prefixLen].toLowerCase() === nameWords[0][prefixLen].toLowerCase())
+    ) prefixLen++;
+    const sharedPrefix = prefixLen > 0 ? nameWords[0].slice(0, prefixLen).join(" ") : "";
+    const shortHosp = (h) => {
+      if (!prefixLen) return h;
+      const w = String(h).trim().split(/\s+/);
+      return w.slice(prefixLen).join(" ") || h;
+    };
+
+    let cardsTop = 42;
+    if (sharedPrefix) {
+      doc.setTextColor(...BRAND.inkLight);
+      doc.setFontSize(7.5);
+      doc.setFont("helvetica", "normal");
+      doc.text(pdfSafe(`All facilities shown are ${sharedPrefix}; names below are abbreviated.`), 14, 41);
+      cardsTop = 46;
+    }
+
+    // ── Hospital summary cards ──────────────────────────────────────────────
+    // Cards wrap onto multiple rows rather than shrinking without limit. Twelve
+    // cards across 182mm gave 13mm each — narrower than the word "Anaheim" —
+    // which is what forced the name to overrun the card and collide with the
+    // percentage underneath it.
+    const CARD_H = 32, CARD_GAP = 2, ROW_GAP = 4, MAX_PER_ROW = 6;
+    const cardRows = Math.ceil(hospitals.length / MAX_PER_ROW);
+    const perRow = Math.ceil(hospitals.length / cardRows);
+    const hCardW = (182 - (perRow - 1) * CARD_GAP) / perRow;
+    const nameSize = hCardW >= 45 ? 8 : hCardW >= 28 ? 6.5 : 5.5;
+
+    hospitalData.forEach((h, i) => {
+      const row = Math.floor(i / perRow);
+      const col = i % perRow;
+      const cx = 14 + col * (hCardW + CARD_GAP);
+      const cy = cardsTop + row * (CARD_H + ROW_GAP);
+      const color = pctColor(h.overall);
+
+      doc.setFillColor(...BRAND.white);
+      doc.roundedRect(cx, cy, hCardW, CARD_H, 2, 2, "F");
+      doc.setFillColor(...color);
+      doc.rect(cx, cy, hCardW, 2, "F");
+
+      // Name — clamped to three lines so it can never spill past the card.
+      doc.setTextColor(...BRAND.inkLight);
+      doc.setFontSize(nameSize);
+      doc.setFont("helvetica", "normal");
+      let hLines = doc.splitTextToSize(pdfSafe(shortHosp(h.hospital)), hCardW - 4);
+      if (hLines.length > 3) hLines = [...hLines.slice(0, 2), `${String(hLines[2]).trim()}..`];
+      doc.text(hLines, cx + hCardW / 2, cy + 7, { align: "center" });
+
+      doc.setTextColor(...color);
+      doc.setFontSize(15);
+      doc.setFont("helvetica", "bold");
+      doc.text(h.overall !== null ? `${h.overall}%` : "-", cx + hCardW / 2, cy + 22, { align: "center" });
+
+      doc.setFontSize(6.5);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(...BRAND.inkLight);
+      doc.text(`${h.sessions} session${h.sessions !== 1 ? "s" : ""}`, cx + hCardW / 2, cy + 28, { align: "center" });
+    });
+
+    const cardsBottom = cardsTop + cardRows * CARD_H + (cardRows - 1) * ROW_GAP;
+
+    // ── Detailed comparison table ───────────────────────────────────────────
+    // Column headers wrapped mid-word ("Kaise r Anahei m") because a single
+    // word was wider than its column. Cap the hospitals per table so each
+    // column keeps a workable width, and spill the remainder onto a new page.
+    const MAX_COLS = 12;
+    const METRIC_COL_W = 24;
+    const chunks = [];
+    for (let i = 0; i < hospitalData.length; i += MAX_COLS) chunks.push(hospitalData.slice(i, i + MAX_COLS));
+
+    let tableY = cardsBottom + 8;
+    chunks.forEach((chunk, ci) => {
+      if (ci > 0) {
+        doc.addPage();
+        totalPages++;
+        addHeader(doc, pageNum, totalPages, preparedBy, brandHeader);
+        pageNum++;
+        doc.setFillColor(...BRAND.bg);
+        doc.rect(0, 14, 210, 283, "F");
+        doc.setTextColor(...brandHeader);
+        doc.setFontSize(7);
+        doc.setFont("helvetica", "bold");
+        doc.text("HOSPITAL COMPARISON", 14, 24);
+        doc.setTextColor(...BRAND.ink);
+        doc.setFontSize(20);
+        doc.text("Performance by Hospital (cont.)", 14, 35);
+        tableY = 44;
+      }
+
+      const colW = (182 - METRIC_COL_W) / chunk.length;
+      const colStyles = { 0: { cellWidth: METRIC_COL_W, halign: "left", fontStyle: "bold" } };
+      chunk.forEach((_, ci2) => { colStyles[ci2 + 1] = { cellWidth: colW, halign: "center" }; });
+
+      autoTable(doc, {
+        startY: tableY,
+        head: [["Metric", ...chunk.map(h => pdfSafe(shortHosp(h.hospital)))]],
+        body: summaryMetrics.map((m, mi) => [
+          m.label,
+          ...chunk.map(h => (h.metrics[mi] !== null && h.metrics[mi] !== undefined ? `${h.metrics[mi]}%` : "-"))
+        ]),
+        styles: { fontSize: chunk.length > 8 ? 6.5 : 8, cellPadding: chunk.length > 8 ? 1.6 : 2.5, overflow: "linebreak", valign: "middle" },
+        headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold", fontSize: chunk.length > 8 ? 5.5 : 7.5, halign: "center", valign: "bottom", cellPadding: chunk.length > 8 ? { top: 2, right: 0.8, bottom: 2, left: 0.8 } : 2.5 },
+        columnStyles: colStyles,
+        alternateRowStyles: { fillColor: [240, 237, 234] },
+        margin: { left: 14, right: 14 },
+        theme: "plain",
+        tableWidth: 182,
+      });
+      tableY = (doc.lastAutoTable?.finalY || tableY) + 8;
+    });
+  }
+
   // ── PAGE: MONTH-OVER-MONTH ────────────────────────────────────────────────
   let histPageNum = 3;
   if (mom?.hasData) {
@@ -737,6 +893,242 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
       margin: { left: 14, right: 14 },
       theme: "plain",
     });
+  }
+
+
+  // ── PAGE(S): 12-MONTH TREND BY ELEMENT ────────────────────────────────────
+  // Multi-hospital reports open with an "at a glance" roll-up; then one bordered
+  // card per hospital (overall line + month-by-element grid). Uses trendEntries
+  // (the hospitals' full history, ignoring the report's date filter) so the
+  // window is always the trailing 12 calendar months.
+  {
+    const src = (Array.isArray(trendEntries) && trendEntries.length ? trendEntries : entries)
+      .filter(e => e.date && hospitals.includes(e.hospital));
+    const now = new Date();
+    const months = [];
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      months.push({
+        key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
+        label: `${d.toLocaleDateString("en-US", { month: "short" })} '${String(d.getFullYear()).slice(2)}`,
+        long: d.toLocaleDateString("en-US", { month: "long", year: "numeric" }),
+      });
+    }
+    const firstKey = months[0].key, lastKey = months[11].key;
+    const inWindow = src.filter(e => { const k = String(e.date).slice(0, 7); return k >= firstKey && k <= lastKey; });
+    const trendHospitals = hospitals.filter(h => inWindow.some(e => e.hospital === h));
+
+    if (trendHospitals.length) {
+      const TINT = { green: [222, 236, 228], amber: [241, 232, 212], red: [244, 224, 224] };
+      const tintFor = (v) => v === null ? null : v >= 90 ? TINT.green : v >= 70 ? TINT.amber : TINT.red;
+      const fmt = (v) => v === null ? "—" : `${v}%`;
+
+      // Per-hospital series, computed once
+      const series = trendHospitals.map(h => {
+        const hs = inWindow.filter(e => e.hospital === h);
+        const byMonth = months.map(m => hs.filter(e => String(e.date).slice(0, 7) === m.key));
+        const metrics = [...METRICS, ...(isMayo(h) ? MAYO_METRICS : []), ...(isKaiser(h) ? KAISER_METRICS : [])]
+          .filter(m => pooledRate(hs, m.id) !== null);
+        const overallByMonth = byMonth.map(list => list.length ? pooledOverall(list, metrics) : null);
+        const firstHalf = pooledOverall(byMonth.slice(0, 6).flat(), metrics);
+        const secondHalf = pooledOverall(byMonth.slice(6).flat(), metrics);
+        let latestIdx = -1; overallByMonth.forEach((v, i) => { if (v !== null) latestIdx = i; });
+        return { h, hs, byMonth, metrics, overallByMonth, overall12: pooledOverall(hs, metrics),
+                 change: firstHalf !== null && secondHalf !== null ? secondHalf - firstHalf : null, latestIdx };
+      });
+
+      // Mini trend line, shared by the roll-up and the cards.
+      // xs[i] = x centre of month i; draws 70/90 guides, dashed bridges over gaps.
+      const drawTrendLine = (vals, xs, top, height, { guides = true, band = false, dot = 0.9, lw = 0.6 } = {}) => {
+        const yAt = (v) => top + height - (v / 100) * height;
+        const x0 = xs[0] - (xs[1] - xs[0]) / 2, x1 = xs[11] + (xs[1] - xs[0]) / 2;
+        if (band) { doc.setFillColor(...TINT.green); doc.rect(x0, yAt(100), x1 - x0, yAt(90) - yAt(100), "F"); }
+        if (guides) {
+          doc.setDrawColor(...BRAND.light); doc.setLineWidth(0.2);
+          [70, 90].forEach(v => doc.line(x0, yAt(v), x1, yAt(v)));
+        }
+        const pts = vals.map((v, i) => v === null ? null : [xs[i], yAt(v), v]);
+        doc.setDrawColor(...brandHeader); doc.setLineWidth(lw);
+        for (let i = 1; i < pts.length; i++) {
+          if (!pts[i]) continue;
+          let j = i - 1; while (j >= 0 && !pts[j]) j--;
+          if (j < 0) continue;
+          if (j < i - 1) doc.setLineDashPattern([0.8, 0.8], 0);
+          doc.line(pts[j][0], pts[j][1], pts[i][0], pts[i][1]);
+          doc.setLineDashPattern([], 0);
+        }
+        pts.forEach(pt => { if (!pt) return; doc.setFillColor(...pctColor(pt[2])); doc.circle(pt[0], pt[1], dot, "F"); });
+        return yAt;
+      };
+
+      const startTrendPage = (first) => {
+        doc.addPage();
+        addHeader(doc, 0, totalPages, preparedBy, brandHeader);
+        doc.setFillColor(...BRAND.bg);
+        doc.rect(0, 14, 210, 270, "F");
+        if (!first) return 22;
+        doc.setTextColor(...brandHeader);
+        doc.setFontSize(7);
+        doc.setFont("helvetica", "bold");
+        doc.text("12-MONTH TREND", 14, 24);
+        doc.setTextColor(...BRAND.ink);
+        doc.setFontSize(20);
+        doc.text("Compliance Trend by Element", 14, 35);
+        doc.setTextColor(...BRAND.inkLight);
+        doc.setFontSize(9);
+        doc.setFont("helvetica", "normal");
+        doc.text(`${months[0].long} to ${months[11].long} · monthly pooled compliance · — = no audits that month`, 14, 42);
+        return 50;
+      };
+
+      let y = startTrendPage(true);
+
+      // ── At a glance (2+ hospitals) ──
+      if (series.length > 1) {
+        doc.setTextColor(...brandHeader);
+        doc.setFontSize(7);
+        doc.setFont("helvetica", "bold");
+        doc.text("AT A GLANCE", 14, y);
+        y += 3;
+        const SPARK_W = 62;
+        autoTable(doc, {
+          startY: y,
+          head: [["Hospital", "12-month overall trend", "Latest month", "12-Mo", "H1 to H2", "Audits"]],
+          body: series.map(r => [
+            pdfSafe(r.h), "",
+            r.latestIdx >= 0 ? `${r.overallByMonth[r.latestIdx]}%  (${months[r.latestIdx].label})` : "—",
+            fmt(r.overall12),
+            r.change === null ? "—" : `${r.change > 0 ? "+" : ""}${r.change} pts`,
+            String(r.hs.length),
+          ]),
+          margin: { left: 14, right: 14 },
+          tableWidth: 182,
+          styles: { fontSize: 7.5, font: "helvetica", textColor: BRAND.ink, cellPadding: { top: 3.2, bottom: 3.2, left: 2, right: 2 }, valign: "middle", minCellHeight: 11, lineColor: BRAND.bg, lineWidth: 0.3, fillColor: BRAND.white },
+          headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold", fontSize: 7, minCellHeight: 0 },
+          columnStyles: {
+            0: { cellWidth: 50 }, 1: { cellWidth: SPARK_W },
+            2: { cellWidth: 26, halign: "center" }, 3: { cellWidth: 14, halign: "center", fontStyle: "bold" },
+            4: { cellWidth: 17, halign: "center", fontStyle: "bold" }, 5: { cellWidth: 13, halign: "center" },
+          },
+          didParseCell: (data) => {
+            if (data.section !== "body") return;
+            const r = series[data.row.index];
+            if (data.column.index === 3) data.cell.styles.textColor = pctColor(r.overall12);
+            if (data.column.index === 2 && r.latestIdx >= 0) data.cell.styles.textColor = pctColor(r.overallByMonth[r.latestIdx]);
+            if (data.column.index === 4) data.cell.styles.textColor = r.change === null ? BRAND.inkLight : r.change > 0 ? BRAND.green : r.change < 0 ? BRAND.red : BRAND.inkLight;
+          },
+          didDrawCell: (data) => {
+            if (data.section !== "body" || data.column.index !== 1) return;
+            const r = series[data.row.index];
+            const pad = 3, step = (data.cell.width - pad * 2) / 12;
+            const xs = months.map((_, i) => data.cell.x + pad + step * i + step / 2);
+            drawTrendLine(r.overallByMonth, xs, data.cell.y + 1.8, data.cell.height - 3.6, { dot: 0.7, lw: 0.5 });
+          },
+        });
+        y = doc.lastAutoTable.finalY + 3;
+        doc.setTextColor(...BRAND.inkLight);
+        doc.setFontSize(6.5);
+        doc.setFont("helvetica", "normal");
+        doc.text("Trend lines show overall compliance by month (guides at 70% and 90%). H1 to H2: change from the first six months of the window to the last six, in percentage points.", 14, y + 2, { maxWidth: 182 });
+        y += 11;
+      }
+
+      // ── One card per hospital ──
+      const CX = 14, CW = 182, PAD = 4;
+      const IX = CX + PAD, IW = CW - PAD * 2;
+      const LABEL_W = 36, MONTH_W = 10.6, TOTAL_W = IW - LABEL_W - MONTH_W * 12;
+      const ROW_H = 5.85, HEAD_H = 5.7, CHART_H = 22;
+
+      series.forEach((r) => {
+        const nRows = r.metrics.length + 2;
+        const tableH = HEAD_H + nRows * ROW_H;
+        const cardH = PAD + 7 + CHART_H + 5 + tableH + PAD;
+        if (y + cardH > 280) y = startTrendPage(false);
+        const top = y;
+
+        // Card
+        doc.setFillColor(...BRAND.white);
+        doc.roundedRect(CX, top, CW, cardH, 2, 2, "F");
+        // Accent strip with rounded top corners matching the card
+        doc.setFillColor(...brandHeader);
+        doc.roundedRect(CX, top, CW, 4, 2, 2, "F");
+        doc.setFillColor(...BRAND.white);
+        doc.rect(CX, top + 1.4, CW, 3, "F");
+
+        // Heading
+        let iy = top + PAD + 4;
+        doc.setTextColor(...BRAND.ink);
+        doc.setFontSize(11);
+        doc.setFont("helvetica", "bold");
+        doc.text(doc.splitTextToSize(pdfSafe(String(r.h)), 112)[0], IX, iy);
+        const rightX = IX + IW;
+        doc.setFontSize(8);
+        doc.setFont("helvetica", "normal");
+        doc.setTextColor(...BRAND.inkLight);
+        doc.text(`${r.hs.length} audits`, rightX, iy, { align: "right" });
+        const auditsW = doc.getTextWidth(`${r.hs.length} audits`);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(...pctColor(r.overall12));
+        const ovTxt = fmt(r.overall12);
+        doc.text(ovTxt, rightX - auditsW - 5, iy, { align: "right" });
+        const ovW = doc.getTextWidth(ovTxt);
+        doc.setFont("helvetica", "normal");
+        doc.setTextColor(...BRAND.inkLight);
+        doc.text("12-month overall:", rightX - auditsW - 5 - ovW - 1.5, iy, { align: "right" });
+        iy += 4;
+
+        // Overall chart — month points sit over the month columns of the grid
+        const xs = months.map((_, i) => IX + LABEL_W + MONTH_W * i + MONTH_W / 2);
+        const yAt = drawTrendLine(r.overallByMonth, xs, iy + 1, CHART_H - 2, { band: true });
+        doc.setDrawColor(...BRAND.light); doc.setLineWidth(0.2);
+        doc.line(IX + LABEL_W, yAt(0), IX + LABEL_W + MONTH_W * 12, yAt(0));
+        doc.setTextColor(...BRAND.inkLight);
+        doc.setFontSize(5.5);
+        [0, 70, 90].forEach(v => doc.text(`${v}%`, IX + LABEL_W - 1.5, yAt(v) + 1, { align: "right" }));
+        doc.setFontSize(7);
+        doc.setFont("helvetica", "bold");
+        doc.text("Overall", IX, iy + CHART_H / 2 + 1);
+        doc.setFont("helvetica", "normal");
+        iy += CHART_H + 5;
+
+        // Month x element grid
+        const body = r.metrics.map(m => [m.label, ...r.byMonth.map(list => fmt(pooledRate(list, m.id))), fmt(pooledRate(r.hs, m.id))]);
+        body.push(["Overall", ...r.overallByMonth.map(fmt), fmt(r.overall12)]);
+        body.push(["Audits", ...r.byMonth.map(list => list.length ? String(list.length) : "—"), String(r.hs.length)]);
+        const colStyles = { 0: { cellWidth: LABEL_W, halign: "left" } };
+        for (let i = 1; i <= 12; i++) colStyles[i] = { cellWidth: MONTH_W, halign: "center" };
+        colStyles[13] = { cellWidth: TOTAL_W, halign: "center", fontStyle: "bold" };
+        autoTable(doc, {
+          startY: iy,
+          head: [["Element", ...months.map(m => m.label), "12-Mo"]],
+          body,
+          margin: { left: IX, right: 210 - IX - IW },
+          tableWidth: IW,
+          pageBreak: "avoid",
+          styles: { fontSize: 6.5, cellPadding: { top: 1.6, bottom: 1.6, left: 1, right: 1 }, font: "helvetica", textColor: BRAND.ink, lineColor: BRAND.white, lineWidth: 0.3, fillColor: BRAND.white, overflow: "ellipsize" },
+          headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold", fontSize: 6, halign: "center" },
+          columnStyles: colStyles,
+          didParseCell: (data) => {
+            if (data.section === "head" && data.column.index === 0) data.cell.styles.halign = "left";
+            if (data.section !== "body") return;
+            const isOverall = data.row.index === nRows - 2, isAudits = data.row.index === nRows - 1;
+            if (isOverall) data.cell.styles.fontStyle = "bold";
+            if (isAudits) { data.cell.styles.textColor = BRAND.inkLight; data.cell.styles.fillColor = BRAND.bg; return; }
+            if (data.column.index === 0) return;
+            const v = parseFloat(data.cell.raw);
+            if (isNaN(v)) { data.cell.styles.textColor = BRAND.light; return; }
+            data.cell.styles.fillColor = tintFor(v);
+            data.cell.styles.textColor = pctColor(v);
+            data.cell.styles.fontStyle = "bold";
+          },
+        });
+        const bottom = Math.max(doc.lastAutoTable.finalY + PAD, top + cardH);
+        doc.setDrawColor(...BRAND.light);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(CX, top, CW, bottom - top, 2, 2, "S");
+        y = bottom + 6;
+      });
+    }
   }
 
   // ── PAGE 3: SESSION HISTORY TABLE ─────────────────────────────────────────
@@ -960,162 +1352,6 @@ export async function generatePdf(entries, summary = "", returnBase64 = false, h
     doc.setFont("helvetica", "italic");
     // Static text; the em dash is WinAnsi and renders like the other "—" cells.
     doc.text(NOT_AUDITED_NOTE, 14, Math.min(doc.lastAutoTable.finalY + 5, 280));
-  }
-
-  // ── PAGE 4/5: HOSPITAL COMPARISON (if multiple) ───────────────────────────
-  let pageNum = (mom?.hasData ? 1 : 0) + (hasBedData ? 5 : 4);
-  if (hospitals.length > 1) {
-    doc.addPage();
-    addHeader(doc, pageNum, totalPages, preparedBy, brandHeader);
-    pageNum++;
-
-    doc.setFillColor(...BRAND.bg);
-    doc.rect(0, 14, 210, 283, "F");
-
-    doc.setTextColor(...brandHeader);
-    doc.setFontSize(7);
-    doc.setFont("helvetica", "bold");
-    doc.text("HOSPITAL COMPARISON", 14, 24);
-
-    doc.setTextColor(...BRAND.ink);
-    doc.setFontSize(20);
-    doc.text("Performance by Hospital", 14, 35);
-
-    const hospitalData = hospitals.map(h => {
-      const hEntries = entries.filter(e => e.hospital === h);
-      const hMetrics = getMetrics(h);
-      return {
-        hospital: h,
-        sessions: hEntries.length,
-        metrics: summaryMetrics.map(m => {
-          if (!hMetrics.find(x => x.id === m.id)) return null;
-          return pooledRate(hEntries, m.id);
-        }),
-        overall: (() => {
-          return pooledOverall(hEntries, hMetrics);
-        })()
-      };
-    });
-
-    // ── Shared-prefix detection ─────────────────────────────────────────────
-    // When every facility begins with the same word(s) — "Kaiser ..." across a
-    // whole IDN — those words consume column width without distinguishing
-    // anything. Strip them for display and note it under the title.
-    const nameWords = hospitals.map(h => String(h).trim().split(/\s+/));
-    let prefixLen = 0;
-    while (
-      prefixLen < Math.min(...nameWords.map(w => w.length)) - 1 &&
-      nameWords.every(w => w[prefixLen].toLowerCase() === nameWords[0][prefixLen].toLowerCase())
-    ) prefixLen++;
-    const sharedPrefix = prefixLen > 0 ? nameWords[0].slice(0, prefixLen).join(" ") : "";
-    const shortHosp = (h) => {
-      if (!prefixLen) return h;
-      const w = String(h).trim().split(/\s+/);
-      return w.slice(prefixLen).join(" ") || h;
-    };
-
-    let cardsTop = 42;
-    if (sharedPrefix) {
-      doc.setTextColor(...BRAND.inkLight);
-      doc.setFontSize(7.5);
-      doc.setFont("helvetica", "normal");
-      doc.text(pdfSafe(`All facilities shown are ${sharedPrefix}; names below are abbreviated.`), 14, 41);
-      cardsTop = 46;
-    }
-
-    // ── Hospital summary cards ──────────────────────────────────────────────
-    // Cards wrap onto multiple rows rather than shrinking without limit. Twelve
-    // cards across 182mm gave 13mm each — narrower than the word "Anaheim" —
-    // which is what forced the name to overrun the card and collide with the
-    // percentage underneath it.
-    const CARD_H = 32, CARD_GAP = 2, ROW_GAP = 4, MAX_PER_ROW = 6;
-    const cardRows = Math.ceil(hospitals.length / MAX_PER_ROW);
-    const perRow = Math.ceil(hospitals.length / cardRows);
-    const hCardW = (182 - (perRow - 1) * CARD_GAP) / perRow;
-    const nameSize = hCardW >= 45 ? 8 : hCardW >= 28 ? 6.5 : 5.5;
-
-    hospitalData.forEach((h, i) => {
-      const row = Math.floor(i / perRow);
-      const col = i % perRow;
-      const cx = 14 + col * (hCardW + CARD_GAP);
-      const cy = cardsTop + row * (CARD_H + ROW_GAP);
-      const color = pctColor(h.overall);
-
-      doc.setFillColor(...BRAND.white);
-      doc.roundedRect(cx, cy, hCardW, CARD_H, 2, 2, "F");
-      doc.setFillColor(...color);
-      doc.rect(cx, cy, hCardW, 2, "F");
-
-      // Name — clamped to three lines so it can never spill past the card.
-      doc.setTextColor(...BRAND.inkLight);
-      doc.setFontSize(nameSize);
-      doc.setFont("helvetica", "normal");
-      let hLines = doc.splitTextToSize(pdfSafe(shortHosp(h.hospital)), hCardW - 4);
-      if (hLines.length > 3) hLines = [...hLines.slice(0, 2), `${String(hLines[2]).trim()}..`];
-      doc.text(hLines, cx + hCardW / 2, cy + 7, { align: "center" });
-
-      doc.setTextColor(...color);
-      doc.setFontSize(15);
-      doc.setFont("helvetica", "bold");
-      doc.text(h.overall !== null ? `${h.overall}%` : "-", cx + hCardW / 2, cy + 22, { align: "center" });
-
-      doc.setFontSize(6.5);
-      doc.setFont("helvetica", "normal");
-      doc.setTextColor(...BRAND.inkLight);
-      doc.text(`${h.sessions} session${h.sessions !== 1 ? "s" : ""}`, cx + hCardW / 2, cy + 28, { align: "center" });
-    });
-
-    const cardsBottom = cardsTop + cardRows * CARD_H + (cardRows - 1) * ROW_GAP;
-
-    // ── Detailed comparison table ───────────────────────────────────────────
-    // Column headers wrapped mid-word ("Kaise r Anahei m") because a single
-    // word was wider than its column. Cap the hospitals per table so each
-    // column keeps a workable width, and spill the remainder onto a new page.
-    const MAX_COLS = 12;
-    const METRIC_COL_W = 24;
-    const chunks = [];
-    for (let i = 0; i < hospitalData.length; i += MAX_COLS) chunks.push(hospitalData.slice(i, i + MAX_COLS));
-
-    let tableY = cardsBottom + 8;
-    chunks.forEach((chunk, ci) => {
-      if (ci > 0) {
-        doc.addPage();
-        totalPages++;
-        addHeader(doc, pageNum, totalPages, preparedBy, brandHeader);
-        pageNum++;
-        doc.setFillColor(...BRAND.bg);
-        doc.rect(0, 14, 210, 283, "F");
-        doc.setTextColor(...brandHeader);
-        doc.setFontSize(7);
-        doc.setFont("helvetica", "bold");
-        doc.text("HOSPITAL COMPARISON", 14, 24);
-        doc.setTextColor(...BRAND.ink);
-        doc.setFontSize(20);
-        doc.text("Performance by Hospital (cont.)", 14, 35);
-        tableY = 44;
-      }
-
-      const colW = (182 - METRIC_COL_W) / chunk.length;
-      const colStyles = { 0: { cellWidth: METRIC_COL_W, halign: "left", fontStyle: "bold" } };
-      chunk.forEach((_, ci2) => { colStyles[ci2 + 1] = { cellWidth: colW, halign: "center" }; });
-
-      autoTable(doc, {
-        startY: tableY,
-        head: [["Metric", ...chunk.map(h => pdfSafe(shortHosp(h.hospital)))]],
-        body: summaryMetrics.map((m, mi) => [
-          m.label,
-          ...chunk.map(h => (h.metrics[mi] !== null && h.metrics[mi] !== undefined ? `${h.metrics[mi]}%` : "-"))
-        ]),
-        styles: { fontSize: chunk.length > 8 ? 6.5 : 8, cellPadding: chunk.length > 8 ? 1.6 : 2.5, overflow: "linebreak", valign: "middle" },
-        headStyles: { fillColor: brandHeader, textColor: BRAND.white, fontStyle: "bold", fontSize: chunk.length > 8 ? 5.5 : 7.5, halign: "center", valign: "bottom", cellPadding: chunk.length > 8 ? { top: 2, right: 0.8, bottom: 2, left: 0.8 } : 2.5 },
-        columnStyles: colStyles,
-        alternateRowStyles: { fillColor: [240, 237, 234] },
-        margin: { left: 14, right: 14 },
-        theme: "plain",
-        tableWidth: 182,
-      });
-      tableY = (doc.lastAutoTable?.finalY || tableY) + 8;
-    });
   }
 
   // ── PAGE: AI SUMMARY ──────────────────────────────────────────────────────

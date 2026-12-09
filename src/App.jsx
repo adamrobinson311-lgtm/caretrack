@@ -1,4 +1,4 @@
-// CareTrack v4.7
+// CareTrack v4.8
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -1608,7 +1608,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.7";
+  const CURRENT_VERSION = "4.8";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -2975,7 +2975,11 @@ export default function App() {
       const fullSourceForMom = (isAdmin || isVP) && allEntriesFull && allEntriesFull.length > 0
         ? allEntriesFull
         : proxyEntries;
-      await generatePdf(filteredDashboard, summary, false, exportLabel, user?.user_metadata?.full_name || user?.email || "", brandingWithLogo, chartData, momData, allEntries, fullSourceForMom, networkStats);
+      // 12-month trend: every session for the hospitals (and units) in this report,
+      // ignoring the Dashboard date filter
+      const trendHospitals = new Set(filteredDashboard.map(e => e.hospital).filter(Boolean));
+      const trendEntries = fullSourceForMom.filter(e => trendHospitals.has(e.hospital) && unitPass(e));
+      await generatePdf(filteredDashboard, summary, false, exportLabel, user?.user_metadata?.full_name || user?.email || "", brandingWithLogo, chartData, momData, allEntries, fullSourceForMom, networkStats, trendEntries);
       localStorage.setItem("caretrack_exported", "true");
     } catch (e) { console.error("PDF export failed:", e); alert(`PDF export failed: ${e?.message || e}`); }
     setExportingPdf(false);
@@ -7196,7 +7200,11 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.7", date: "December 2026", badge: "LATEST", items: [
+              { version: "4.8", date: "December 2026", badge: "LATEST", items: [
+                "PDF reports now include a 12-Month Trend: an at-a-glance roll-up across hospitals, then a card for each hospital with an overall compliance line and a month-by-month grid for every element",
+                "PDF reports: Performance by Hospital now comes right after the Compliance Summary, on page 3",
+              ]},
+              { version: "4.7", date: "December 2026", badge: null, items: [
                 "\"National average\" is now the National network average, with a note on the Dashboard and in PDF reports explaining it pools results from all participating hospitals nationwide, with rounded hospital, unit and audit counts",
                 "Performers: the network average is now pooled across all audits, matching the Dashboard",
               ]},
