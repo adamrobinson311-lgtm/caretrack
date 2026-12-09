@@ -7122,7 +7122,8 @@ export default function App() {
             </div>
             {[
               { version: "4.5", date: "December 2026", badge: "LATEST", items: [
-                "Per Bed: a bed with nothing recorded is now treated as not audited and left out of the totals, the same as an N/A bed. Past Per Bed sessions were recalculated under this rule [Critical]",
+                "Per Bed: a bed with nothing recorded is now treated as not audited and left out of the totals, the same as an N/A bed [Critical]",
+                "Past Per Bed sessions recalculated: unused bed slots after the last answered bed, and sessions where no bed was answered, no longer count against compliance. Untouched beds between answered beds still count as NO — before ALL NO, leaving a bed untouched was how a fully non-compliant bed was recorded",
                 "Per Bed: new ALL NO button records a bed where nothing was in place in one tap, so a fully non-compliant bed still counts",
                 "Per Bed totals strip now shows how many beds are not audited and excluded",
                 "PT Beds Audited now counts only beds that fed at least one metric — N/A beds, beds with every metric N/A, and not-audited beds are left out",
