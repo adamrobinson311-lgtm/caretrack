@@ -58,7 +58,9 @@ const pooledOverall = (entries, metrics) => {
 };
 const today = () => new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
 
-export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
+// Builds the workbook without saving it, so the scheduled-report route
+// (Node, no browser) can attach it to an email. periodLabel is optional.
+export function buildXlsxWorkbook(entries, hospitalFilter = "", preparedBy = "", periodLabel = "") {
   const wb = XLSX.utils.book_new();
   wb.Props = {
     Title: "CareTrack Bedside Practice Audit Report",
@@ -84,6 +86,7 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
   summaryData.push([`Generated: ${today()}`]);
   if (preparedBy) summaryData.push([`Prepared by: ${preparedBy}`]);
   if (hospitalFilter && hospitalFilter !== "All") summaryData.push([`Hospital Filter: ${hospitalFilter}`]);
+  if (periodLabel) summaryData.push([`Period: ${periodLabel}`]);
   summaryData.push([`Total Sessions: ${entries.length}`]);
   summaryData.push([]);
 
@@ -209,6 +212,17 @@ export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
     XLSX.utils.book_append_sheet(wb, bedSheet, "Per Bed Detail");
   }
 
+  return wb;
+}
+
+// Base64 .xlsx for email attachments
+export function xlsxBase64(entries, hospitalFilter = "", preparedBy = "", periodLabel = "") {
+  const wb = buildXlsxWorkbook(entries, hospitalFilter, preparedBy, periodLabel);
+  return XLSX.write(wb, { type: "base64", bookType: "xlsx" });
+}
+
+export function generateXlsx(entries, hospitalFilter = "", preparedBy = "") {
+  const wb = buildXlsxWorkbook(entries, hospitalFilter, preparedBy);
   // ── DOWNLOAD ──────────────────────────────────────────────────────────────
   const dateStr = new Date().toISOString().slice(0, 10);
   const hospitalSlug = hospitalFilter && hospitalFilter !== "All"

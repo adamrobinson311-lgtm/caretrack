@@ -1,4 +1,4 @@
-// CareTrack v4.8
+// CareTrack v4.9
 import { useState, useEffect, useMemo, useRef, Fragment } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { supabase } from "./supabaseClient";
@@ -1532,7 +1532,7 @@ export default function App() {
   const [adminSection, setAdminSection] = useState("sessions"); // sessions | audit | users | hospitals | auto_reports
   const [reportSchedules, setReportSchedules] = useState([]);
   const [showNewSchedule, setShowNewSchedule] = useState(false);
-  const [scheduleForm, setScheduleForm] = useState({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] });
+  const [scheduleForm, setScheduleForm] = useState({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", attachments: "pdf", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] });
   const [editingScheduleId, setEditingScheduleId] = useState(null);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleSending, setScheduleSending] = useState(null);
@@ -1608,7 +1608,7 @@ export default function App() {
   const [showUnitManager, setShowUnitManager] = useState(false);
   const [printSession, setPrintSession] = useState(null);
   const lastSeenVersion = localStorage.getItem("caretrack_changelog_seen");
-  const CURRENT_VERSION = "4.8";
+  const CURRENT_VERSION = "4.9";
   const [changelogBadge, setChangelogBadge] = useState(lastSeenVersion !== CURRENT_VERSION);
 
   // White-label
@@ -6635,9 +6635,9 @@ export default function App() {
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                   <div>
                     <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.inkLight, letterSpacing: "0.1em", marginBottom: 4 }}>AUTO REPORTS</div>
-                    <p style={{ fontSize: 13, color: C.inkMid, margin: 0 }}>Schedule compliance PDFs to be emailed automatically to external recipients.</p>
+                    <p style={{ fontSize: 13, color: C.inkMid, margin: 0 }}>Schedule compliance reports (PDF, Excel raw data, or both) to be emailed automatically.</p>
                   </div>
-                  <button onClick={() => { setScheduleForm({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] }); setEditingScheduleId(null); setShowNewSchedule(true); }}
+                  <button onClick={() => { setScheduleForm({ name: "", hospitals: [], recipients: "", frequency: "monthly", dayOfMonth: "1", dayOfWeek: "1", sendHour: "9", period: "30d", attachments: "pdf", metrics: ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"] }); setEditingScheduleId(null); setShowNewSchedule(true); }}
                     style={{ background: C.primary, border: "none", borderRadius: 8, padding: "10px 18px", fontSize: 11, fontFamily: "'IBM Plex Mono', monospace", color: "white", cursor: "pointer", letterSpacing: "0.05em", flexShrink: 0 }}>
                     + NEW REPORT
                   </button>
@@ -6732,9 +6732,32 @@ export default function App() {
                           <option value="7d">Last 7 days</option>
                           <option value="30d">Last 30 days</option>
                           <option value="mtd">Month to date</option>
+                          <option value="prev_month">Previous month</option>
                           <option value="all">All time</option>
                         </select>
                       </div>
+                    </div>
+
+                    {/* Attachments: PDF report, Excel raw data, or both */}
+                    <div style={{ marginBottom: 20 }}>
+                      <label style={{ display: "block", fontSize: 10, fontFamily: "'IBM Plex Mono', monospace", color: C.inkLight, letterSpacing: "0.08em", marginBottom: 6 }}>ATTACHMENTS</label>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        {[["pdf", "PDF report"], ["xlsx", "Excel raw data"], ["both", "PDF + Excel"]].map(([val, lbl]) => {
+                          const on = (scheduleForm.attachments || "pdf") === val;
+                          return (
+                            <button key={val} type="button" onClick={() => setScheduleForm(f => ({ ...f, attachments: val }))}
+                              style={{ padding: "8px 14px", borderRadius: 8, fontSize: 12, cursor: "pointer", border: `1px solid ${on ? C.primary : C.border}`, background: on ? C.primaryLight : C.surface, color: on ? C.primary : C.inkMid, fontWeight: on ? 600 : 400 }}>
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(scheduleForm.attachments === "xlsx" || scheduleForm.attachments === "both") && (
+                        <div style={{ fontSize: 11, color: C.inkLight, marginTop: 6, lineHeight: 1.5 }}>
+                          The Excel file has a Summary sheet, every audit for the period (Raw Sessions), and every bed from Per Bed audits.
+                          {scheduleForm.frequency === "monthly" && scheduleForm.period !== "prev_month" && " Tip: for a monthly send, choose \"Previous month\" as the report period to get one full calendar month."}
+                        </div>
+                      )}
                     </div>
 
                     {/* Metrics to include in PDF */}
@@ -6795,6 +6818,7 @@ export default function App() {
                           day_of_week: scheduleForm.frequency === "weekly" ? parseInt(scheduleForm.dayOfWeek) : null,
                           send_hour: parseInt(scheduleForm.sendHour) || 9,
                           period: scheduleForm.period,
+                          attachments: scheduleForm.attachments || "pdf",
                           metrics: scheduleForm.metrics && scheduleForm.metrics.length > 0 ? scheduleForm.metrics : null,
                         };
                         if (editingScheduleId) {
@@ -6844,7 +6868,8 @@ export default function App() {
                     : sched.frequency === "weekly"
                       ? `Weekly · ${["","Mon","Tue","Wed","Thu","Fri"][sched.day_of_week] || ""} · ${hourLabel} ET`
                       : `Monthly · ${sched.day_of_month}${sched.day_of_month===1?"st":sched.day_of_month===2?"nd":sched.day_of_month===3?"rd":"th"} · ${hourLabel} ET`;
-                  const periodLabel = { "7d":"Last 7 days","30d":"Last 30 days","mtd":"Month to date","all":"All time" }[sched.period] || sched.period;
+                  const periodLabel = { "7d":"Last 7 days","30d":"Last 30 days","mtd":"Month to date","prev_month":"Previous month","all":"All time" }[sched.period] || sched.period;
+                  const attachLabel = { pdf: "PDF", xlsx: "Excel raw data", both: "PDF + Excel" }[sched.attachments || "pdf"];
                   const lastSent = sched.last_sent ? new Date(sched.last_sent).toLocaleDateString("en-US", { month:"short", day:"numeric", year:"numeric" }) : "Never sent";
 
                   return (
@@ -6863,6 +6888,7 @@ export default function App() {
                           <div style={{ fontSize: 11, color: C.inkLight, display: "flex", flexWrap: "wrap", gap: 16 }}>
                             <span>📅 {freqLabel}</span>
                             <span>📊 {periodLabel}</span>
+                            <span>📎 {attachLabel}</span>
                             <span>📨 {(sched.recipients || []).join(", ")}</span>
                             <span style={{ color: sched.last_sent ? C.green : C.inkFaint }}>✉ Last sent: {lastSent}</span>
                           </div>
@@ -6879,6 +6905,7 @@ export default function App() {
                               dayOfWeek: sched.day_of_week?.toString() || "1",
                               sendHour: sched.send_hour != null ? String(sched.send_hour) : "9",
                               period: sched.period || "30d",
+                              attachments: sched.attachments || "pdf",
                               metrics: sched.metrics || ["matt_applied","wedges_applied","turning_criteria","matt_proper","wedges_in_room","wedge_offload","air_supply"],
                             });
                             setEditingScheduleId(sched.id);
@@ -7200,7 +7227,11 @@ export default function App() {
               <button onClick={() => setShowChangelog(false)} style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: C.inkLight }}>✕</button>
             </div>
             {[
-              { version: "4.8", date: "December 2026", badge: "LATEST", items: [
+              { version: "4.9", date: "December 2026", badge: "LATEST", items: [
+                "Scheduled reports can now attach Excel raw data (every audit, every bed and a summary sheet), the PDF report, or both",
+                "New report period for schedules: Previous month, covering the whole prior calendar month",
+              ]},
+              { version: "4.8", date: "December 2026", badge: null, items: [
                 "PDF reports now include a 12-Month Trend: an at-a-glance roll-up across hospitals, then a card for each hospital with an overall compliance line and a month-by-month grid for every element",
                 "PDF reports: Performance by Hospital now comes right after the Compliance Summary, on page 3",
               ]},

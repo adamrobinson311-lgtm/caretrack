@@ -11,6 +11,11 @@ const loadGeneratePdf = () => {
   if (!_generatePdfPromise) _generatePdfPromise = import("../src/generatePdf.js");
   return _generatePdfPromise;
 };
+let _xlsxPromise = null;
+const loadXlsx = () => {
+  if (!_xlsxPromise) _xlsxPromise = import("../src/generateXlsx.js");
+  return _xlsxPromise;
+};
 
 const METRICS = [
   { id: "matt_applied",     label: "Matt Applied" },
@@ -67,16 +72,31 @@ const pct = (n, d) => {
   return Math.round((nv / dv) * 100);
 };
 
+// Previous calendar month on the Eastern calendar: { start: "2026-11-01", end: "2026-12-01", label: "November 2026" }
+const prevMonthRange = (todayIso = easternIsoDate()) => {
+  const [y, m] = todayIso.split("-").map(Number);       // m = 1..12 (this month)
+  const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+  const start = `${py}-${String(pm).padStart(2, "0")}-01`;
+  const end = `${y}-${String(m).padStart(2, "0")}-01`;    // exclusive
+  const label = new Date(Date.UTC(py, pm - 1, 15)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  return { start, end, label };
+};
+
+const PERIOD_LABELS = { "7d": "Last 7 Days", "30d": "Last 30 Days", "mtd": "Month to Date", "prev_month": "Previous Month", "all": "All Time" };
+const periodText = (period) => period === "prev_month" ? prevMonthRange().label : (PERIOD_LABELS[period] || period);
+
 // Filter sessions by schedule's hospital list + period (mirrors send-scheduled-reports)
 const filterSessions = (allSessions, hospitals, period) => {
   const todayIso = easternIsoDate();
-  let cutoff = null;
+  let cutoff = null, before = null;
   if (period === "7d")       cutoff = shiftIsoDate(todayIso, -7);
   else if (period === "30d") cutoff = shiftIsoDate(todayIso, -30);
   else if (period === "mtd") cutoff = `${todayIso.slice(0, 7)}-01`;
+  else if (period === "prev_month") { const r = prevMonthRange(todayIso); cutoff = r.start; before = r.end; }
   return allSessions.filter(e => {
     if (!hospitals.includes(e.hospital)) return false;
     if (cutoff && e.date < cutoff) return false;
+    if (before && e.date >= before) return false;
     return true;
   });
 };
@@ -89,10 +109,11 @@ const buildChartData = (filtered) => filtered.map(e => {
 });
 
 // Build momData (mirrors App.jsx:2266)
-const buildMomData = (filtered) => {
+const buildMomData = (filtered, anchorIso = easternIsoDate()) => {
   // "This month" on the Eastern calendar. The server clock is UTC, so from
   // 7-8pm ET on the last day of a month, getMonth() was already next month.
-  const [thisYear, thisMonthNum] = easternIsoDate().split("-").map(Number);
+  // Previous-month reports anchor on that month instead (anchorIso).
+  const [thisYear, thisMonthNum] = anchorIso.split("-").map(Number);
   const thisMonth = thisMonthNum - 1;
   const lastMonth = thisMonth === 0 ? 11 : thisMonth - 1;
   const lastYear  = thisMonth === 0 ? thisYear - 1 : thisYear;
@@ -181,7 +202,7 @@ module.exports = async (req, res) => {
   }
 
   try {
-    const { scheduleId } = req.body || {};
+    const { scheduleId, format = "pdf" } = req.body || {};
     if (!scheduleId) return res.status(400).json({ error: "scheduleId required" });
 
     const supabase = createClient(
@@ -210,6 +231,14 @@ module.exports = async (req, res) => {
       String(a.date || "").localeCompare(String(b.date || "")) ||
       String(a.created_at || "").localeCompare(String(b.created_at || ""));
     const filtered = filterSessions(allSessions, hospitals, sched.period || "30d").sort(byDate);
+
+    // Raw data workbook — same sessions as the PDF, no branding needed
+    if (format === "xlsx") {
+      const { xlsxBase64 } = await loadXlsx();
+      const label = hospitals.length === 1 ? hospitals[0] : sched.name;
+      const b64 = xlsxBase64(filtered, label, "Auto Report", periodText(sched.period || "30d"));
+      return res.status(200).json({ ok: true, xlsxBase64: b64, sessionCount: filtered.length, hospitalCount: hospitals.length });
+    }
 
     // Load branding for the FIRST hospital in the list (cover/colors).
     // For multi-hospital combined PDFs, we use the first hospital's branding
@@ -243,7 +272,7 @@ module.exports = async (req, res) => {
 
     // Build chartData + momData
     const chartData = buildChartData(filtered);
-    const momData = buildMomData(filtered);
+    const momData = buildMomData(filtered, (sched.period === "prev_month") ? prevMonthRange().start : easternIsoDate());
 
     // exportLabel: use schedule name if multi-hospital, otherwise the hospital
     const exportLabel = hospitals.length === 1 ? hospitals[0] : sched.name;
